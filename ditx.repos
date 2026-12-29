@@ -6,19 +6,22 @@
 # One-off override without editing: ditx sync --ref localization=feat/ekf
 # (CI: DIT_REF_LOCALIZATION=feat/ekf)
 repositories:
+  # The 2027 baselines (Eurobot-Template-<Domain>, private: CI needs the DIT_SYNC_TOKEN secret).
+  # main: the 2026 main code is still on its adoption branch (Eurobot-Template-Main#2);
+  # back to develop once that PR is merged.
   domains/main:
     type: git
-    url: https://github.com/SeanChangX/Eurobot-Main.git
-    version: develop
+    url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Main.git
+    version: feat/adopt-2026-main
   domains/navigation:
     type: git
-    url: https://github.com/SeanChangX/Eurobot-Navigation.git
+    url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Navigation.git
     version: develop
   domains/localization:
     type: git
-    url: https://github.com/SeanChangX/Eurobot-Localization.git
+    url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Localization.git
     version: develop
   domains/vision:
     type: git
-    url: https://github.com/SeanChangX/Eurobot-Vision.git
+    url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Vision.git
     version: develop

@@ -69,7 +69,10 @@ class WorkspaceTest(unittest.TestCase):
             sorted(repos),
             ['domains/localization', 'domains/main', 'domains/navigation', 'domains/vision'],
         )
-        self.assertEqual(repos['domains/main']['version'], 'develop')
+        for spec in repos.values():
+            self.assertTrue(spec['url'].endswith('.git'))
+            self.assertTrue(spec['version'])
+        self.assertEqual(repos['domains/navigation']['version'], 'develop')
 
     def test_domains_and_packages(self):
         self.assertEqual(self.ws.domains(), ['main', 'localization'])

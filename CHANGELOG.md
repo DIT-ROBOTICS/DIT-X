@@ -18,6 +18,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions: [Sem
 - CI on GitHub Actions and GitLab CI (lint → build → test → image), reusable domain pipelines.
 - Unified logging: one file per container start, retention (7 days / 100 GB), NAS sync, system log export.
 
+### Changed
+- Contract: `LOCALIZATION_POSE` (`/robot/localization/pose`) is `nav_msgs/msg/Odometry` (the 2026
+  `final_pose`) on the `stream` QoS (reliable, depth 10), so Nav2's reliable subscribers match it.
+- Contract: registers the topics of the 2026 main code (startup sequence, mission board firmware,
+  docking and vision feedback). `/robot/dock_side` and `/robot/vision/onTakeSuccess` become
+  `/robot/main/dock_side` and `/robot/vision/on_take_success` (main_bringup remaps them).
+- `ditx.repos` points at the 2027 baselines `DIT-ROBOTICS/Eurobot-Template-<Domain>` (private:
+  CI needs the `DIT_SYNC_TOKEN` secret); main stays on `feat/adopt-2026-main` until it is merged.
+
+### Removed
+- Contract: `NAVIGATION_GOAL` and `NAVIGATION_STATUS`, placeholders of the first domain skeletons;
+  the 2026 code drives navigation with the `dock_robot` action instead.
+
 <!--
 Template for a release (move Unreleased entries here, then tag):
 

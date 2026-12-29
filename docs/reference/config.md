@@ -17,11 +17,11 @@
 repositories:
   domains/main:
     type: git
-    url: https://github.com/SeanChangX/Eurobot-Main.git
+    url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Main.git
     version: develop
   domains/navigation:
     type: git
-    url: https://github.com/SeanChangX/Eurobot-Navigation.git
+    url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Navigation.git
     version: develop
   # ... localization, vision
 ```
