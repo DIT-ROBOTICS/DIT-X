@@ -24,7 +24,7 @@ here=infra/robot   # paths in the printed commands stay short
 cd "$(dirname "$0")/../.."
 user="${SUDO_USER:-ditrobotics}"   # owner: the account that ran sudo (the desktop account)
 # DIT-Scripts creates these; whoever exists gets the groups ditx needs
-accounts=(ditrobotics main navigation localization vision)
+accounts=(ditrobotics main navigation localization vision sima)
 dry=0
 uninstall=0
 while (($#)); do
@@ -122,6 +122,8 @@ printf '%s▸ install%s  %s:%s → %s%s\n' \
 # ── folders ───────────────────────────────────────────────────────────────
 # /home/share comes from DIT-Scripts on team machines; keep its permissions if it exists
 [[ -d /home/share ]] || run install -d -m 0755 /home/share
+# the web page's files, read by main and navigation (the same: kept as it is if it exists)
+[[ -d /home/share/data ]] || run install -d -o "$user" -g "$group" -m 2775 /home/share/data
 for d in "$root" "$root"/{overlays,active,logs,config,state}; do
   ensure_dir "$d" "$user" "$group" 2775
 done

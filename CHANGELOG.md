@@ -17,6 +17,40 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions: [Sem
 - Startup handshake (`ReadySignal`) and module heartbeats shared by all domains.
 - CI on GitHub Actions and GitLab CI (lint → build → test → image), reusable domain pipelines.
 - Unified logging: one file per container start, retention (7 days / 100 GB), NAS sync, system log export.
+- `sima` domain, and **systems** in `contract.yaml`: domains that share one ROS graph. Integration
+  tests start each system by itself, and package names must be unique within a system (ADR 0002).
+- The 2026 vision code (central beacon, docking and object cameras) in the vision domain.
+- Contract: pose, docking, keepout and stop topics of the 2026 code; flags `lazy` and `alt_types`.
+- `DIT_TEAM` (blue / yellow) for main, localization, vision and sima (`ditx up` warns without it); `DIT_GIT_BASE` to clone from another git server.
+- Template for a new domain repo: `tools/templates/domain/new.sh`.
+- GitLab as a prepared alternative: pipelines with the same checks, `infra/gitlab` (server, backup,
+  migration) and a runbook (ADR 0003). Not yet run on a real GitLab server.
+
+### Changed
+- Profile `firmware` runs one micro-ROS agent per board: chassis (`/dev/chassis`) and mission
+  (`/dev/mission`), 115200 baud. A SIMA uses `firmware-sima` (`/dev/ttyAMA0`, 1000000 baud).
+- Contract: `LOCALIZATION_POSE` (`/robot/localization/pose`) is `nav_msgs/msg/Odometry` (the 2026
+  `final_pose`) on the `stream` QoS (reliable, depth 10), so Nav2's reliable subscribers match it.
+- Contract: registers the topics of the 2026 main code (startup sequence, mission board firmware,
+  docking and vision feedback). `/robot/dock_side` and `/robot/vision/onTakeSuccess` become
+  `/robot/main/dock_side` and `/robot/vision/on_take_success` (main_bringup remaps them).
+- `ditx.repos` points at the 2027 baselines `DIT-ROBOTICS/Eurobot-Template-<Domain>` (private:
+  CI needs the `DIT_SYNC_TOKEN` secret); main stays on `feat/adopt-2026-main` until it is merged.
+- Local robots other than `sim` keep their state in `.sim-robot/robots/<name>`, so `sim` and
+  `sima-sim` can run at the same time.
+- The dev and cross images resolve dependencies one domain at a time.
+
+### Fixed
+- The localization container reaches the lidar and the IMU, and main and navigation see
+  `/home/share/data` (mission sequence, SIMA plan, rival parameters).
+- CI on GitLab no longer writes the access token into the runner's global git config.
+- Cross builds (arm64) use a package from the workspace before the apt one of the same name, like
+  native builds. SIMA's own `nav2_msgs` was ignored before.
+- Contract: names fixed by firmware or external systems may contain capitals (`/robot/isDocking`).
+
+### Removed
+- Contract: `NAVIGATION_GOAL` and `NAVIGATION_STATUS`, placeholders of the first domain skeletons;
+  the 2026 code drives navigation with the `dock_robot` action instead.
 
 <!--
 Template for a release (move Unreleased entries here, then tag):

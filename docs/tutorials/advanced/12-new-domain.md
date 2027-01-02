@@ -37,7 +37,13 @@ cd Eurobot-Arm
 git switch -c develop
 ```
 
-從現有的 domain 複製下列檔案並修改內容：`.gitignore`、`CODEOWNERS`、`README.md`、`.github/workflows/ci.yml`（只需將 `domain: vision` 改為 `domain: arm`）。提交後推送 `develop` 分支。
+用 DIT-X 的 domain 樣板產生整個 repo 的內容（CI、PR 範本、README、CHANGELOG、`arm_bringup`）。第二個參數是第一個 node 的名稱，第三個是輸出位置：
+
+```bash
+<工作區>/tools/templates/domain/new.sh arm gripper .
+```
+
+將 `CODEOWNERS` 改成小組負責人的 GitHub 帳號後，提交並推送 `develop` 分支。
 
 ### 2. 加入 `ditx.repos`
 
@@ -62,17 +68,10 @@ ditx new arm arm_gripper --lang python
 
 ![new-arm](../../assets/term/new-arm.svg)
 
-建立 `arm_bringup` 最簡單的方式是複製 `vision_bringup`，再取代其中的 `vision` 與 `rival`：
+`arm_bringup` 已經由樣板產生，會啟動 `arm_gripper` 的 `gripper_node`。若 repo 不是用樣板建立的，在工作區根目錄執行下列指令補上缺少的檔案（已存在的檔案不會被覆蓋）：
 
 ```bash
-cp -r domains/vision/src/vision_bringup domains/arm/src/arm_bringup
-cd domains/arm/src/arm_bringup
-mv vision_bringup arm_bringup
-mv resource/vision_bringup resource/arm_bringup
-grep -rl -e vision -e rival . | xargs sed -i \
-  's/vision_rival/arm_gripper/g; s/rival_node/gripper_node/g; s/vision/arm/g; s/rival/gripper/g'
-printf 'gripper:\n  ros__parameters:\n    rate_hz: 10.0\n' > config/default.yaml
-ditx cd
+tools/templates/domain/new.sh arm gripper
 ```
 
 ### 4. 建置、測試與 lint
@@ -89,7 +88,7 @@ ditx lint -d arm
 
 ![lint-arm](../../assets/term/lint-arm.svg)
 
-重新命名後 import 的排序改變了，執行 `ditx lint --fix -d arm` 即可自動修正。
+若 lint 提示 import 排序或格式，執行 `ditx lint --fix -d arm` 即可自動修正。
 
 ### 5. 登錄至啟動交握
 
@@ -104,8 +103,14 @@ ditx test --integration
 錯誤訊息會指出缺少的設定。在 `base/eurobot_common/contract.yaml` 中加入：
 
 ```yaml
-domains: [main, navigation, localization, vision, arm]
+domains: [main, navigation, localization, vision, sima, arm]
+
+systems:
+  robot: [main, navigation, localization, vision, arm]
+  sima: [sima]
 ```
+
+`systems` 決定哪些 domain 在同一個 ROS graph 裡一起執行。機械手臂裝在大機器人上，所以加入 `robot`；若是另一台獨立的機器人（自己的電腦與 `ROS_DOMAIN_ID`，例如 SIMA），則自成一個 system，也不需要加入 `required_domains`。原因見 [ADR 0002](../../adr/0002-systems.md)。
 
 由於修改了 `base/`，請依照 [11](11-interfaces.md) 的流程操作：
 

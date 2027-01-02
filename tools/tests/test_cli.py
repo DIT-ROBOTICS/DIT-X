@@ -20,10 +20,14 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 # tests must not depend on the caller's settings (DIT_REPOS_FILE, ROS_DISTRO, ...)
 for _k in [k for k in os.environ if k.startswith(('DIT_', 'DITX_')) or k in ('ROS_DISTRO', 'CI')]:
     del os.environ[_k]
+# nor on the terminal they run in: ui decides about colors once, when it is imported
+os.environ['NO_COLOR'] = '1'
 
 from ditx import cli, ui  # noqa: E402
 from ditx.complete import complete  # noqa: E402
 from ditx.workspace import Workspace  # noqa: E402
+
+ui.LIVE = False  # no spinner (cursor codes) either, when the tests run in a terminal
 
 
 def make_ws(domains=('main', 'localization')):
@@ -221,7 +225,7 @@ class RobotTest(CliTestCase):
     def test_ships_only_sim(self):
         rc, out, _ = self.run_cli('robot', 'list', '--json')
         self.assertEqual(rc, 0)
-        self.assertEqual([r['name'] for r in json.loads(out)], ['sim'])
+        self.assertEqual([r['name'] for r in json.loads(out)], ['sim', 'sima-sim'])
 
     def test_add_then_remove_keeps_comments(self):
         before = self.robots_text()
@@ -259,6 +263,49 @@ class RobotTest(CliTestCase):
         for uri in uris.values():  # the image copies docker/cyclonedds*.xml to /opt/eurobot/
             name = uri.rsplit('/', 1)[1]
             self.assertTrue(os.path.isfile(os.path.join(ROOT, 'docker', name)), name)
+
+    def test_shared_data_folder(self):
+        # the web page's files: the robot's own folder, or one inside .sim-robot for the sim
+        self.run_cli('robot', 'add', 'white', '--host', 'DIT-2026-11')
+        ws = Workspace(self.ws.root)
+        args = cli.argparse.Namespace(dry_run=True)
+        dirs = {
+            n: cli.Target(ws, r, args).stack_env()['EUROBOT_DATA_DIR']
+            for n, r in ws.robots().items()
+        }
+        self.assertEqual(dirs['white'], '/home/share/data')
+        self.assertEqual(dirs['sim'], os.path.join(self.ws.root, '.sim-robot', 'data'))
+
+    def test_deploy_keeps_the_team_the_robot_was_started_with(self):
+        os.makedirs(os.path.join(self.ws.root, 'docker'))
+        shutil.copy(
+            os.path.join(ROOT, 'docker', 'compose.yaml'), os.path.join(self.ws.root, 'docker')
+        )
+
+        def team_after(team, **kwargs):
+            with mock.patch.dict(os.environ, {'DIT_TEAM': team}):
+                ws = Workspace(self.ws.root)
+                t = cli.Target(ws, ws.robots()['sim'], cli.argparse.Namespace(dry_run=False))
+                t.write_stack_files(**kwargs)
+            with open(os.path.join(t.home, '.env'), encoding='utf-8') as f:
+                return next(x for x in f.read().splitlines() if x.startswith('DIT_TEAM='))
+
+        self.assertEqual(team_after('', keep_team=True), 'DIT_TEAM=')  # no .env yet
+        self.assertEqual(team_after('blue'), 'DIT_TEAM=blue')
+        self.assertEqual(team_after('', keep_team=True), 'DIT_TEAM=blue')
+        self.assertEqual(team_after('yellow', keep_team=True), 'DIT_TEAM=yellow')
+        self.assertEqual(team_after(''), 'DIT_TEAM=')  # `ditx up` chooses anew
+
+    def test_up_on_a_robot_warns_without_a_team(self):
+        self.run_cli('robot', 'add', 'white', '--host', 'DIT-2026-11')
+        for team, warned in (('', True), ('blue', False)):
+            with (
+                mock.patch.dict(os.environ, {'DIT_TEAM': team}),
+                mock.patch.object(cli.Target, 'write_stack_files'),
+            ):
+                rc, out, err = self.run_cli('up', '-r', 'white', '--dry-run')
+            self.assertEqual(rc, 0, err)
+            self.assertEqual('no DIT_TEAM' in out + err, warned, team)
 
     def test_contract_live_retries_without_domains_on_an_older_image(self):
         # argparse reports on stderr: Target.sh must hand it back (it once returned stdout only)

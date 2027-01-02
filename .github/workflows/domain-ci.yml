@@ -95,5 +95,5 @@ jobs:
           name: test-results-${{ inputs.domain }}
           path: |
             build/**/test_results/**/*.xml
-            build/**/integration/*.log
+            build/**/integration/**/*.log
           if-no-files-found: ignore

@@ -171,18 +171,13 @@ B=domains/vision/src/vision_bringup
 python3 - <<'EOF'
 p = 'domains/vision/src/vision_bringup/launch/bringup.launch.py'
 s = open(p).read()
-node = """        Node(
-            package='vision_hello',
-            executable='hello_node',
-            name='hello',
-            parameters=params,
-            output='screen',
-            emulate_tty=True,
-        ),
-    ]
+node = """    actions.append(
+        node('vision_hello', 'hello_node', 'hello', node_params(share, robot, 'hello'))
+    )
+    return actions
 """
 if 'vision_hello' not in s:
-    s = s.replace('        ),\\n    ]\\n', '        ),\\n' + node, 1)
+    s = s.replace('    return actions\\n', node, 1)
     open(p, 'w').write(s)
 EOF
 grep -q vision_hello $B/package.xml || \\
@@ -239,13 +234,7 @@ ENTRY='  domains/arm:\n    type: git\n    url: file://%s\n    version: develop\n
 grep -q 'domains/arm:' ditx.repos || printf "$ENTRY" "$A" >> ditx.repos
 """
 
-ARM_BRINGUP = r"""cp -r domains/vision/src/vision_bringup domains/arm/src/arm_bringup
-cd domains/arm/src/arm_bringup
-mv vision_bringup arm_bringup
-mv resource/vision_bringup resource/arm_bringup
-grep -rl -e vision -e rival . | xargs sed -i \
-  's/vision_rival/arm_gripper/g; s/rival_node/gripper_node/g; s/vision/arm/g; s/rival/gripper/g'
-printf 'gripper:\n  ros__parameters:\n    rate_hz: 10.0\n' > config/default.yaml
+ARM_BRINGUP = r"""tools/templates/domain/new.sh arm gripper
 """
 
 # The copies deterministic shots run in have no .git; the TUI header shows the branch.
@@ -767,7 +756,7 @@ SHOTS = [
         'build-arm',
         'ditx build -d arm',
         stateful=True,
-        state='arm_bringup copied from vision_bringup',
+        state='arm domain filled in from tools/templates/domain',
         setup=ARM_BRINGUP,
         docs=(('tutorials/advanced/12-new-domain.md', '✓ arm            2 packages  2s'),),
     ),
@@ -805,8 +794,10 @@ SHOTS = [
         stateful=True,
         state='arm in contract.yaml domains, base and domains rebuilt',
         setup=(
-            "sed -i 's/^domains: \\[main, navigation, localization, vision\\]/"
-            "domains: [main, navigation, localization, vision, arm]/' "
+            "sed -i 's/^domains: \\[main, navigation, localization, vision, sima\\]/"
+            'domains: [main, navigation, localization, vision, sima, arm]/; '
+            's/^  robot: \\[main, navigation, localization, vision\\]/'
+            "  robot: [main, navigation, localization, vision, arm]/' "
             'base/eurobot_common/contract.yaml && ditx build --base -q && ditx build -q'
         ),
         timeout=1800,

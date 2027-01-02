@@ -34,3 +34,4 @@
 | 13 | [撰寫 plugin](advanced/13-plugins.md) | `tools/ext/ditx-<name>` |
 | 14 | [arm64 與實體機器人](advanced/14-real-robot.md) | `infra/robot/install.sh`、SSH、`--arch arm64` |
 | 15 | [C++ 開發環境](advanced/15-cpp.md) | clangd、`ditx index`、Dev Container |
+| 16 | [GitLab 替代方案](advanced/16-gitlab.md) | 自架 GitLab、搬遷、runner、備份 |

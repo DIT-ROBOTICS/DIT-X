@@ -6,7 +6,7 @@ body:
     id: domain
     attributes:
       label: Domain
-      options: [main, navigation, localization, vision, firmware, infra / tooling, other]
+      options: [main, navigation, localization, vision, sima, firmware, infra / tooling, other]
     validations:
       required: true
   - type: textarea

@@ -5,8 +5,10 @@
    package of another domain (talk through topics in contract.yaml instead);
 2. every package name starts with its domain name (unique across repos),
    except vendored upstream code under a `third_party/` directory (drivers without
-   a rosdep key keep their upstream name), which must still be unique across domains;
-3. every domain has <domain>_bringup with launch/bringup.launch.py.
+   a rosdep key keep their upstream name). Names are unique inside a system (the domains
+   that share one ROS graph and one overlay, `systems` in contract.yaml);
+3. a domain does not vendor a package that is in base/ (two copies of one message type);
+4. every domain has <domain>_bringup with launch/bringup.launch.py.
 
 usage: check_boundaries.py WORKSPACE_ROOT DOMAIN...
 """
@@ -14,6 +16,8 @@ usage: check_boundaries.py WORKSPACE_ROOT DOMAIN...
 import os
 import re
 import sys
+
+from ditx.workspace import parse_systems
 
 
 def packages(root):
@@ -41,15 +45,24 @@ def vendored(path, domain_root):
 
 def main():
     root, domains = sys.argv[1], sys.argv[2:]
-    owner = {}
+    contract = os.path.join(root, 'base', 'eurobot_common', 'contract.yaml')
+    system = {d: s for s, members in parse_systems(contract).items() for d in members}
+    base = packages(os.path.join(root, 'base'))
+    owners = {}  # (system, package) -> domain
     per_domain = {}
     errors = []
     for d in domains:
         per_domain[d] = packages(os.path.join(root, 'domains', d))
         for p in per_domain[d]:
-            if p in owner and owner[p] != d:
-                errors.append(f'package {p} exists in both domains {owner[p]} and {d}')
-            owner[p] = d
+            if p in base:
+                errors.append(
+                    f'{os.path.relpath(per_domain[d][p][0], root)}: {p} is already in base/, '
+                    f'remove this copy'
+                )
+                continue
+            other = owners.setdefault((system.get(d), p), d)
+            if other != d:
+                errors.append(f'package {p} exists in both domains {other} and {d}')
     for d, pkgs in per_domain.items():
         domain_root = os.path.join(root, 'domains', d)
         for name, (path, deps) in pkgs.items():
@@ -60,9 +73,11 @@ def main():
                     f'(vendored upstream code goes under {THIRD_PARTY}/)'
                 )
             for dep in sorted(deps):
-                if owner.get(dep, d) != d:
+                # a copy vendored in this domain wins over the same package of another system
+                found = {o for (_, p), o in owners.items() if p == dep}
+                if found and dep not in pkgs:
                     errors.append(
-                        f'{rel}: {name} depends on {dep} from domain {owner[dep]}; '
+                        f'{rel}: {name} depends on {dep} from domain {min(found)}; '
                         f'cross-domain data goes through topics in contract.yaml'
                     )
         if f'{d}_bringup' not in pkgs:

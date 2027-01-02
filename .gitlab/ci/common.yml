@@ -1,0 +1,32 @@
+# Shared by the shell pipeline (.gitlab-ci.yml) and the domain pipeline (domain.yml).
+
+# Conventional Commits title: the squash merge uses it as the commit message
+mr-title:
+  stage: .pre
+  tags: [ditx]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_STRATEGY: none
+  before_script: []
+  script:
+    - |
+      re='^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9_/-]+\))?!?: .{3,}$'
+      if ! printf '%s' "$CI_MERGE_REQUEST_TITLE" | grep -Eq "$re"; then
+        echo "MR title must look like 'feat(localization): fuse camera pose' (got: $CI_MERGE_REQUEST_TITLE)"
+        exit 1
+      fi
+
+# Use with: !reference [.ditx-login, before_script]
+.ditx-login:
+  before_script:
+    # The other repos of the group, with the token of this job. In the environment instead of
+    # `git config --global`: a shell runner keeps its home directory, and with it the token.
+    - export GIT_CONFIG_COUNT=1
+    - export GIT_CONFIG_KEY_0="url.${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/.insteadOf"
+    - export GIT_CONFIG_VALUE_0="${CI_SERVER_URL}/"
+    # ditx.repos lists github.com/DIT-ROBOTICS; this group has the same repo names
+    - export DIT_GIT_BASE="${CI_SERVER_URL}/${CI_PROJECT_ROOT_NAMESPACE}"
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker buildx inspect ditx >/dev/null 2>&1 || docker buildx create --name ditx --driver docker-container
+    - docker buildx use ditx

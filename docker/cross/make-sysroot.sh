@@ -1,19 +1,22 @@
 #!/bin/bash
 # Build the arm64 sysroot used to cross compile on an amd64 machine:
-#   make-sysroot.sh SYSROOT SRC_DIR...
+#   make-sysroot.sh SYSROOT BASE_DIR DOMAINS_DIR
 # mmdebstrap downloads the arm64 packages of ROS and of every build dependency
-# declared in SRC_DIR/**/package.xml and only unpacks them, so no arm64 binary
+# declared in the package.xml files of base and of every domain, and only unpacks them, so no arm64 binary
 # ever runs (no qemu, on a laptop or in CI).
 set -euo pipefail
 
-sysroot="$1"
-shift
+sysroot="$1" base="$2" domains="$3"
 # shellcheck disable=SC1091
 . /etc/os-release
 gcc_major="$(gcc -dumpversion | cut -d. -f1)"
 
 # installed ROS packages count as "source" for --ignore-src once ROS is sourced
-keys="$(env -u AMENT_PREFIX_PATH -u ROS_PACKAGE_PATH rosdep keys --from-paths "$@" --ignore-src | sort -u)"
+# one domain at a time: domains of different systems may vendor the same package (Nav2)
+keys="$(for dir in "$base" "$domains"/*/; do
+  env -u AMENT_PREFIX_PATH -u ROS_PACKAGE_PATH \
+    rosdep keys --from-paths "$base" "$dir" --ignore-src || exit 1
+done | sort -u)"
 # shellcheck disable=SC2086
 deps="$(rosdep resolve $keys | grep -v '^#' | tr ' ' '\n' | grep . | sort -u | paste -sd, -)"
 

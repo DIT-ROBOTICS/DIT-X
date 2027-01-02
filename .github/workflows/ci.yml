@@ -96,11 +96,52 @@ jobs:
         run: bin/ditx ci build
       - if: steps.scope.outputs.run == 'true'
         run: bin/ditx ci test
+      - name: Upload test results
+        if: always() && steps.scope.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ matrix.ros_distro }}
+          path: |
+            build/**/test_results/**/*.xml
+            build/**/integration/**/*.log
+          if-no-files-found: ignore
+
+  # Jobs of their own, next to build-test: each compiles every domain again (two Nav2 forks), and
+  # one after the other they come close to the 6 h GitHub allows a job.
+  deploy-check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [robot-stack, arm64]
+    env:
+      ROS_DISTRO: humble
+      DIT_BAKE_CACHE: type=gha,scope=humble
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the scope check diffs against the base
+      - name: Scope (docs-only changes, as in build-test)
+        id: scope
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          INTO_DEVELOP: ${{ (github.event_name == 'pull_request' && github.base_ref == 'develop') || github.ref == 'refs/heads/develop' }}
+        run: |
+          run=true
+          if [[ "$INTO_DEVELOP" == true ]] && .github/scripts/docs-only.sh "$BASE" "$GITHUB_SHA"; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.run == 'true'
+        uses: ./.github/actions/setup
+        with:
+          sync-token: ${{ secrets.DIT_SYNC_TOKEN }}
       # The stack the way a robot runs it, which the sim and the integration test do not: the
       # runtime images, subnet discovery (docker/cyclonedds.xml) and containers running as the
       # runner's uid 1001, which has no passwd entry in the image (like DIT-Scripts accounts).
       - name: Robot stack (subnet discovery, uid without a home)
-        if: steps.scope.outputs.run == 'true' && matrix.ros_distro == 'humble'
+        if: steps.scope.outputs.run == 'true' && matrix.check == 'robot-stack'
         run: |
           bin/ditx image --target runtime --tag ci
           bin/ditx robot add ci --host local --domain-id 77 --tag ci
@@ -113,23 +154,14 @@ jobs:
           for d in main navigation localization vision; do bin/ditx logs -r ci -d "$d" | tail -20; done
           exit 1
       - name: arm64 (cross compiled, what arm64 robots get from ditx deploy)
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && matrix.check == 'arm64'
         run: |
           bin/ditx image --target cross --tag ci
           bin/ditx ci cross
-      - name: Upload test results
-        if: always() && steps.scope.outputs.run == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-results-${{ matrix.ros_distro }}
-          path: |
-            build/**/test_results/**/*.xml
-            build/**/integration/*.log
-          if-no-files-found: ignore
 
   publish:
     if: github.event_name == 'push'
-    needs: [lint, build-test]
+    needs: [lint, build-test, deploy-check]
     runs-on: ubuntu-latest
     permissions:
       contents: read

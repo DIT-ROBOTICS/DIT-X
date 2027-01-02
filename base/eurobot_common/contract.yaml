@@ -22,10 +22,27 @@
 #                    cameras, a GPU); a firmware publisher needs it. `contract_check
 #                    --require all` (the sim integration test) skips these topics,
 #                    `--require everything` does not
+#   lazy: true       the publisher only exists once the match runs (e.g. a behavior tree node
+#                    creates it on its first tick): `--require all` skips it too
+#   alt_types: [..]  other types this name has on some robots, only with firmware: true. A debt,
+#                    not a feature: the boards of the robots disagree; unify them and drop it
+#
+# An action or service may also be `external: true`: its name is fixed by upstream code.
 
 version: 1
 
-domains: [main, navigation, localization, vision]
+domains: [main, navigation, localization, vision, sima]
+
+# A system = the domains that run together in one ROS graph (one ROS_DOMAIN_ID). The SIMAs are
+# robots of their own: own computer, own ROS_DOMAIN_ID, no main domain, own Nav2. Every domain
+# is in exactly one system. What follows from it (docs/adr/0002-systems.md):
+#   - the integration test starts one system at a time, each in a private ROS domain
+#   - package names must be unique inside a system, not across systems
+#   - a topic between two systems is still registered below (publisher in one system,
+#     subscriber in the other); a domain bridge carries it
+systems:
+  robot: [main, navigation, localization, vision]
+  sima: [sima]
 
 # QoS profiles (https://docs.ros.org/en/jazzy/Concepts/Intermediate/About-Quality-of-Service-Settings.html)
 #   sensor   high-rate streams: keep only the newest sample, never block on retransmits
@@ -60,12 +77,34 @@ topics:
 
   LOCALIZATION_POSE:
     name: /robot/localization/pose
-    type: geometry_msgs/msg/PoseWithCovarianceStamped
-    qos: sensor
+    type: nav_msgs/msg/Odometry
+    qos: stream
     publisher: localization
     subscribers: [navigation, main]
     rate_hz: 50
-    doc: Fused robot pose in the map frame. header.stamp = time of the newest fused measurement.
+    doc: >-
+      Fused robot pose in the map frame (the 2026 final_pose; child_frame_id = robot frame,
+      pose.covariance from the EKF). header.stamp = time of the newest fused measurement.
+
+  LOCALIZATION_LOCAL_POSE:
+    name: /robot/localization/local_pose
+    type: nav_msgs/msg/Odometry
+    qos: stream
+    publisher: localization
+    subscribers: [navigation]
+    hardware: true
+    doc: >-
+      Wheel-inertial odometry (the 2026 local_pose, remapped by both bringups); Nav2 reads its
+      velocity from it.
+
+  LOCALIZATION_RIVAL_POSE:
+    name: /robot/localization/rival_pose
+    type: nav_msgs/msg/Odometry
+    qos: stream
+    publisher: localization
+    subscribers: [navigation]
+    hardware: true
+    doc: Rival robot tracked with the lidar (the 2026 rhino_pose, remapped by both bringups).
 
   VISION_RIVAL_POSES:
     name: /robot/vision/rival_poses
@@ -76,21 +115,284 @@ topics:
     rate_hz: 15
     doc: Detected opponent robots in the map frame.
 
-  NAVIGATION_GOAL:
-    name: /robot/navigation/goal
+  VISION_CB_ROBOT_POSE:
+    name: /robot/vision/cb_robot_pose
     type: geometry_msgs/msg/PoseStamped
+    qos: stream
+    publisher: vision
+    subscribers: [localization]
+    hardware: true
+    doc: >-
+      Our robot seen by the central beacon camera, map frame (the 2026 cb_camera_pose, remapped
+      by both bringups). header.stamp = capture time of the frame; the EKF fuses it.
+
+  # --- Startup sequence of the 2026 main code (startup_node -> bt_engine, SIMAs, firmware) ---
+
+  STARTUP_ARE_YOU_READY:
+    name: /robot/startup/are_you_ready
+    type: std_msgs/msg/Bool
+    qos: command
+    publisher: main
+    subscribers: [main, navigation, localization, sima]
+    doc: >-
+      2026 readiness poll from startup_node; navigation (system_check) and localization
+      (monitor) answer it. The SIMAs read it through their domain bridge.
+
+  STARTUP_PLAN_FILE:
+    name: /robot/startup/plan_file
+    type: std_msgs/msg/String
+    qos: command
+    publisher: main
+    subscribers: [main]
+    doc: Behavior tree plan picked at startup (plan code + robot name); bt_engine waits for it.
+
+  STARTUP_GAME_TIME:
+    name: /robot/startup/game_time
+    type: std_msgs/msg/Float32
+    qos: stream
+    publisher: main
+    subscribers: [main]
+    doc: Seconds since the match started, from startup_node. The SIMAs read it too.
+
+  STARTUP_SIMA_START:
+    name: /robot/startup/sima/start
+    type: std_msgs/msg/Int16
+    qos: command
+    publisher: main
+    subscribers: [sima]
+    doc: Start signal for the SIMAs; crosses into their ROS domain through sima's domain bridge.
+
+  STARTUP_NINJA_START:
+    name: /robot/startup/ninja/start
+    type: std_msgs/msg/Int16
+    qos: command
+    publisher: main
+    subscribers: [sima]
+    doc: Start signal for the ninja SIMA; crosses through sima's domain bridge.
+
+  STARTUP_SIMA_GAME_OVER:
+    name: /robot/startup/sima_game_over
+    type: std_msgs/msg/Bool
+    qos: command
+    publisher: main
+    subscribers: [vision, sima]
+    doc: Tells the SIMAs (and vision) to stop, sima_game_over_trigger_sec after the start.
+
+  STARTUP_INITIAL_POSE:
+    name: /robot/startup/initial_pose
+    type: geometry_msgs/msg/PoseWithCovarianceStamped
+    qos: state
+    publisher: main
+    subscribers: [localization]
+    lazy: true
+    doc: Start pose of the chosen plan (the 2026 initial_pose, remapped by both bringups).
+
+  STARTUP_PLUG:
+    name: /robot/startup/plug
+    type: std_msgs/msg/Bool
+    qos: command
+    publisher: firmware
+    subscribers: [main]
+    firmware: true
+    hardware: true
+    doc: Start cord pulled (true) on the mission board; starts the match.
+
+  # --- Mission board (micro-ROS, namespace /robot) ---
+
+  FIRMWARE_FINISH_TAKE:
+    name: /robot/firmware/finish/take
+    type: std_msgs/msg/Int16
+    qos: command
+    publisher: firmware
+    subscribers: [main]
+    firmware: true
+    hardware: true
+    doc: A take finished; data = side index (main marks that side OCCUPIED).
+
+  FIRMWARE_FINISH_PUT:
+    name: /robot/firmware/finish/put
+    type: std_msgs/msg/Int16
+    qos: command
+    publisher: firmware
+    subscribers: [main]
+    firmware: true
+    hardware: true
+    doc: A put finished; data = side index (main marks that side EMPTY).
+
+  FIRMWARE_FINISH_FLIP:
+    name: /robot/firmware/finish/flip
+    type: std_msgs/msg/Int16
+    qos: command
+    publisher: firmware
+    subscribers: [main]
+    firmware: true
+    hardware: true
+    doc: A flip finished; data = side index.
+
+  FIRMWARE_PRESSURE:
+    name: /robot/firmware/pressure
+    type: std_msgs/msg/Int16MultiArray
+    qos: command
+    publisher: firmware
+    subscribers: [main]
+    firmware: true
+    hardware: true
+    doc: Raw suction pressure sensor readings.
+
+  FIRMWARE_ON_TAKE:
+    name: /robot/on_take
+    type: std_msgs/msg/Int16MultiArray
+    alt_types: [std_msgs/msg/Int16]
+    qos: command
+    publisher: main
+    subscribers: [firmware, vision]
+    firmware: true
+    lazy: true
+    doc: >-
+      Take with one side of the robot. White board - Int16MultiArray; black board - Int16 (side
+      index). Vision starts checking the suction cups on it.
+
+  FIRMWARE_ON_PUT:
+    name: /robot/on_put
+    type: std_msgs/msg/Int16
+    qos: command
+    publisher: main
+    subscribers: [firmware, vision]
+    firmware: true
+    lazy: true
+    doc: Put down what one side of the robot holds; data = side index.
+
+  FIRMWARE_ON_FLIP:
+    name: /robot/on_flip
+    type: std_msgs/msg/Int16MultiArray
+    alt_types: [std_msgs/msg/Int16]
+    qos: command
+    publisher: main
+    subscribers: [firmware]
+    firmware: true
+    lazy: true
+    doc: Flip hazelnuts. Black board - Int16MultiArray; white board - Int16.
+
+  FIRMWARE_CURSOR_LEFT:
+    name: /robot/on_cursor_left
+    type: std_msgs/msg/Bool
+    qos: command
+    publisher: main
+    subscribers: [firmware]
+    firmware: true
+    doc: Move the left cursor arm (true = out). Name fixed in the mission board firmware.
+
+  FIRMWARE_CURSOR_RIGHT:
+    name: /robot/on_cursor_right
+    type: std_msgs/msg/Bool
+    qos: command
+    publisher: main
+    subscribers: [firmware]
+    firmware: true
+    doc: Move the right cursor arm (true = out). Name fixed in the mission board firmware.
+
+  FIRMWARE_TIDY:
+    name: /robot/on_tidy
+    type: std_msgs/msg/Bool
+    qos: command
+    publisher: main
+    subscribers: [firmware]
+    firmware: true
+    doc: Tidy (align) the mechanism. Name fixed in the mission board firmware.
+
+  # --- Outside the workspace ---
+
+  MAIN_GAME_SCORE:
+    name: /game_score
+    type: std_msgs/msg/Int32
+    qos: command
+    publisher: main
+    subscribers: []
+    external: true
+    doc: Estimated score at the end of the match, for the dashboard.
+
+  # --- Docking: main tells vision which side docks, vision reports what it sees ---
+
+  MAIN_DOCK_SIDE:
+    name: /robot/main/dock_side
+    type: std_msgs/msg/Int16
+    qos: command
+    publisher: main
+    subscribers: [vision, navigation]
+    lazy: true
+    doc: >-
+      Side of the robot that docks next (the 2026 /robot/dock_side, remapped by main_bringup
+      and vision_bringup) - 0 front, 1 right, 2 back, 3 left. main owns it; navigation's
+      camera_offset_publisher is a bench tool that fakes main and vision, never part of bringup.
+
+  MAIN_KEEPOUT_ZONE:
+    name: /robot/main/keepout_zone
+    type: std_msgs/msg/String
     qos: command
     publisher: main
     subscribers: [navigation]
-    doc: Where main wants the robot to go next.
+    lazy: true
+    doc: Zones the costmap keepout layer closes (the 2026 /keepout_zone, remapped by both bringups).
 
-  NAVIGATION_STATUS:
-    name: /robot/navigation/status
-    type: std_msgs/msg/String
+  MAIN_STOP_ROBOT:
+    name: /robot/main/stop_robot
+    type: std_msgs/msg/Bool
     qos: state
+    publisher: main
+    subscribers: [navigation]
+    lazy: true
+    doc: Stop or resume the controller (the 2026 /stopRobot, remapped by both bringups).
+
+  NAVIGATION_IS_DOCKING:
+    name: /robot/isDocking
+    type: std_msgs/msg/Int16
+    qos: command
     publisher: navigation
+    subscribers: [firmware]
+    firmware: true
+    doc: >-
+      1 while docking_server drives. None of our code listens; the 2026 name is kept because the
+      firmware might (not confirmed). Delete it, or rename it, once that is known.
+
+  VISION_DOCK_POSE:
+    name: /robot/vision/dock_pose
+    type: geometry_msgs/msg/PoseStamped
+    qos: command
+    publisher: vision
+    subscribers: [navigation]
+    hardware: true
+    doc: >-
+      Where the robot should dock, from the onboard camera of the docking side, base_footprint
+      frame (the 2026 /detected_dock_pose, remapped by both bringups).
+
+  VISION_HAZELNUT_FLIP:
+    name: /robot/vision/hazelnut/flip
+    type: std_msgs/msg/Int32MultiArray
+    qos: command
+    publisher: vision
     subscribers: [main]
-    doc: "One of: idle, moving, arrived, blocked."
+    hardware: true
+    doc: Hazelnuts in the scanned row that need a flip (onboard camera).
+
+  VISION_DOCKING_PICKUP:
+    name: /robot/docking/pickup
+    type: std_msgs/msg/Int32MultiArray
+    qos: command
+    publisher: vision
+    subscribers: [main]
+    hardware: true
+    doc: Hazelnuts that can be picked up at the dock (onboard camera).
+
+  VISION_ON_TAKE_SUCCESS:
+    name: /robot/vision/on_take_success
+    type: std_msgs/msg/Int32MultiArray
+    qos: command
+    publisher: vision
+    subscribers: [main]
+    hardware: true
+    doc: >-
+      Which suction cups really hold an object after a take (the 2026
+      /robot/vision/onTakeSuccess, remapped by main_bringup and vision_bringup).
 
 services:
   READY_SIGNAL:
@@ -100,11 +402,14 @@ services:
     clients: ["*"]
     doc: Startup handshake; each module calls it once it is ready.
 
-# Actions: goal/feedback/result between domains, e.g.
-#   NAVIGATION_DOCK:
-#     name: /robot/navigation/dock_robot
-#     type: opennav_docking_msgs/action/DockRobot
-#     server: navigation
-#     clients: [main]
-#     doc: Drive to a dock pose.
-actions: {}
+# Actions: goal/feedback/result between domains. Name a new one /robot/<domain>/<thing>.
+actions:
+  NAVIGATION_DOCK_ROBOT:
+    name: /dock_robot
+    type: opennav_docking_msgs/action/DockRobot
+    server: navigation
+    clients: [main]
+    external: true
+    doc: >-
+      Drive to a dock pose; how main moves the robot. The name comes from opennav_docking, and
+      ROS 2 Humble cannot remap an action as a whole.

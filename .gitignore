@@ -15,6 +15,7 @@ __pycache__/
 
 # local settings
 /.env
+/infra/gitlab/.env
 .vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json

@@ -653,12 +653,16 @@ def check_dev_deps(ws, args, arch, domains):
     Images older than the readable rosdep cache skip the check."""
     if cross_compiles(arch) or not domains:
         return
-    paths = ' '.join(shlex.quote(p) for p in [f'{ws.root}/base', *map(ws.domain_path, domains)])
+    # one domain at a time: domains of different systems may vendor the same package (Nav2)
+    paths = ' '.join(shlex.quote(ws.domain_path(d)) for d in domains)
+    base = shlex.quote(f'{ws.root}/base')
     script = (
         'H=/etc/ros/rosdep-home; [ -d "$H/rosdep" ] || exit 0\n'
         'source /opt/ros/$ROS_DISTRO/setup.bash\n'
-        f'ROS_HOME=$H rosdep check --rosdistro $ROS_DISTRO --ignore-src -q --from-paths {paths}'
-        ' 2>&1'
+        f'rc=0; for p in {paths}; do\n'
+        '  ROS_HOME=$H rosdep check --rosdistro $ROS_DISTRO --ignore-src -q'
+        f' --from-paths {base} "$p" 2>&1 || rc=1\n'
+        'done; exit $rc'
     )
     plan = [('deps', 'would check the dev image has every rosdep key')]
     r = dev_run(ws, args, script, arch=arch, plan=plan)
@@ -809,6 +813,9 @@ def integration_summary(lines):
         m = re.search(r'ready after ([\d.]+s)', x)
         if m and x.startswith('OK'):
             out.append(f'handshake {m.group(1)}')
+        m = re.search(r'alive after ([\d.]+s)', x)
+        if m and x.startswith('OK'):
+            out.append(f'up after {m.group(1)}')
         m = re.search(r'(\d+) topics checked', x)
         if m and x.startswith('OK'):
             out.append(f'{m.group(1)} topics match the contract')
@@ -818,12 +825,14 @@ def integration_summary(lines):
 def cmd_test(ws, args):
     arch = native_arch()
     domains = pick_domains(ws, args.domains)
-    unsynced = [d for d in ws.domains() if d not in ws.synced_domains()]
+    # a system = the domains that share one ROS graph: each is started and checked on its own
+    systems = {s: ds for s, ds in ws.systems().items() if set(ds) & set(domains)}
+    unsynced = [d for ds in systems.values() for d in ds if d not in ws.synced_domains()]
     if args.integration and unsynced:
-        # main waits for every domain in ditx.repos: fail now, not after the 45 s timeout
+        # main waits for every domain of its system: fail now, not after the 45 s timeout
         raise Fail(
-            f'the integration test starts every domain; not synced: {", ".join(unsynced)} '
-            f'(run: ditx sync, or test without --integration)'
+            f'the integration test starts every domain of a system; not synced: '
+            f'{", ".join(unsynced)} (run: ditx sync, or test without --integration)'
         )
     workers, mj, mem = parse_jobs('auto')
     sh = ['set -o pipefail', 'fail=0', f'export MAKEFLAGS=-j{mj}']
@@ -875,18 +884,24 @@ def cmd_test(ws, args):
     unit = Sections(test_status, test_summary, test_failures)
     integ = Sections(integration_status, integration_summary, lambda ls: ls[-40:])
     if args.integration:
-        installs = ' '.join(f'{ws.build_dir(arch, d)}/install' for d in domains)
-        sh.append(
-            'echo "@@integration"\n'
-            + section_sh(
-                'integration',
-                f'{ws.root}/tools/integration_test.sh '
-                f'{shlex.quote(ws.build_dir(arch, "integration"))} '
-                f'{shlex.quote(",".join(domains))} {installs}',
-                stop=False,
+        sh.append('echo "@@integration"')
+        for system, members in systems.items():
+            installs = ' '.join(f'{ws.build_dir(arch, d)}/install' for d in members)
+            out = os.path.join(ws.build_dir(arch, 'integration'), system)
+            sh.append(
+                section_sh(
+                    f'integration:{system}',
+                    f'{ws.root}/tools/integration_test.sh {shlex.quote(out)} {system} '
+                    f'{shlex.quote(",".join(members))} {installs}',
+                    stop=False,
+                )
             )
-        )
-        plan.append(('integration', 'would start every domain and check the handshake + contract'))
+            plan.append(
+                (
+                    f'integration:{system}',
+                    f'would start {", ".join(members)} and check that they come up + the contract',
+                )
+            )
     sh.append('exit $fail')
     current = [unit]
 
@@ -1180,9 +1195,21 @@ class Target:
         self.ws, self.robot, self.args = ws, robot, args
         # same layout on the sim and on a real robot (infra/robot/install.sh):
         #   compose.yaml .env  overlays/  active/ (--persist)  run/active/ (emptied at boot)  logs/
-        base = os.path.join(ws.root, '.sim-robot') if robot.is_local else ROBOT_ROOT
+        base = ROBOT_ROOT
+        if robot.is_local:  # several local robots (sim + sima-sim) run side by side
+            base = os.path.join(ws.root, '.sim-robot')
+            if robot.name != 'sim':
+                base = os.path.join(base, 'robots', robot.name)
         self.home = self.lib_dir = base
         self.run_dir, self.log_dir = f'{base}/run', f'{base}/logs'
+        # written by the robot's web page; on a robot DIT-Scripts or install.sh creates it
+        self.data_dir = f'{base}/data' if robot.is_local else '/home/share/data'
+
+    @property
+    def project(self):
+        if not self.robot.is_local:
+            return 'eurobot'
+        return 'eurobot-sim' if self.robot.name == 'sim' else f'eurobot-sim-{self.robot.name}'
 
     @property
     def label(self):
@@ -1247,9 +1274,10 @@ class Target:
         r = self.robot
         localhost = r.discovery == 'localhost'
         return {
-            'COMPOSE_PROJECT_NAME': 'eurobot-sim' if r.is_local else 'eurobot',
+            'COMPOSE_PROJECT_NAME': self.project,
             'COMPOSE_PROFILES': ','.join(r.profiles),
             'ROBOT': r.name,
+            'DIT_TEAM': self.ws.setting('DIT_TEAM'),  # DIT_TEAM=blue ditx up -r white
             'ROS_DOMAIN_ID': r.domain_id,
             'ROS_DISTRO': self.ws.distro,
             'REGISTRY': self.ws.registry,
@@ -1262,21 +1290,31 @@ class Target:
             'EUROBOT_RUN_DIR': self.run_dir,
             'EUROBOT_LIB_DIR': self.lib_dir,
             'EUROBOT_LOG_DIR': self.log_dir,
+            'EUROBOT_DATA_DIR': self.data_dir,
         }
 
-    def write_stack_files(self):
-        """compose.yaml + .env on the robot, generated from config/robots.ini."""
+    def write_stack_files(self, keep_team=False):
+        """compose.yaml + .env on the robot, generated from config/robots.ini.
+
+        keep_team: without a DIT_TEAM here, the one the robot was started with stays (a deploy
+        in the middle of a match day must not move one domain to the other side).
+        """
+        env = self.stack_env()
+        if keep_team and not env['DIT_TEAM']:
+            old = self.read(f"sed -n 's/^DIT_TEAM=//p' {self.home}/.env 2>/dev/null").strip()
+            env['DIT_TEAM'] = old if old in ('blue', 'yellow') else ''
         lines = (
             ['# written by ditx from config/robots.ini; local edits are overwritten']
-            + [f'{k}={v}' for k, v in self.stack_env().items()]
+            + [f'{k}={v}' for k, v in env.items()]
             # containers run as the deploying user in the folder's group (docker on a robot)
             + ['EUROBOT_UID=$(id -u)', f'EUROBOT_GID=$(stat -c %g {self.home})']
         )
         with open(os.path.join(self.ws.root, 'docker', 'compose.yaml'), encoding='utf-8') as f:
             compose = f.read()
+        data = self.data_dir if self.robot.is_local else ''  # on a robot it is not ours
         script = (
             f'set -e; mkdir -p {self.home} {self.run_dir}/active {self.lib_dir}/overlays '
-            f'{self.lib_dir}/active {self.log_dir}\n'
+            f'{self.lib_dir}/active {self.log_dir} {data}\n'
             f"cat > {self.home}/compose.yaml <<'DIT_EOF'\n{compose}DIT_EOF\n"
             f'cat > {self.home}/.env <<DIT_EOF\n' + '\n'.join(lines) + '\nDIT_EOF\n'
         )
@@ -1493,7 +1531,7 @@ def cmd_deploy(ws, args):
         f'deploy → {t.label} · '
         + ('persists across reboot' if args.persist else 'gone after reboot (stable image)')
     )
-    t.write_stack_files()
+    t.write_stack_files(keep_team=True)
     failed = []
     for d in domains:
         task = ui.Task(d)
@@ -1659,7 +1697,14 @@ def cmd_up(ws, args):
         task.status('starting containers')
         t.sh(t.compose('up -d --remove-orphans'))
         verb = 'would start' if args.dry_run else 'up:'
-        task.status(f'{verb} {", ".join(robot.profiles)} · tag {robot.tag}')
+        team = ws.setting('DIT_TEAM')
+        side = f' · team {team}' if team else ''
+        task.status(f'{verb} {", ".join(robot.profiles)} · tag {robot.tag}{side}')
+    if not team and not robot.is_local:
+        ui.warn(
+            'no DIT_TEAM: every domain starts on its default side, whatever the web page picks'
+            f'  → DIT_TEAM=blue ditx up -r {robot.name}'
+        )
 
 
 def cmd_down(ws, args):
@@ -1776,11 +1821,21 @@ def repo_overrides(ws, refs):
 
 HTTPS_URL = re.compile(r'^https://([^/]+)/(.+?)(\.git)?$')
 SSH_URL = re.compile(r'^(ssh://)?git@')
+# the organization the repos of ditx.repos belong to (DIT_GIT_BASE replaces it)
+MANIFEST_BASE = 'https://github.com/DIT-ROBOTICS/'
 
 
 def clone_url(ws, url):
-    """ditx.repos lists https URLs (CI and robots read them with a token); a workspace
-    cloned over SSH gets the domains over SSH too, so pushing works with the same key."""
+    """Where a repo of ditx.repos is really cloned from.
+
+    DIT_GIT_BASE=https://gitlab.example.org/dit-robotics takes every repo of the organization
+    from another git server with the same repo names (a mirror, a server migration) without
+    editing ditx.repos. ditx.repos lists https URLs (CI and robots read them with a token); a
+    workspace cloned over SSH gets the domains over SSH too, so pushing works with the same key.
+    """
+    base = ws.setting('DIT_GIT_BASE').rstrip('/')
+    if base and url.startswith(MANIFEST_BASE):
+        url = f'{base}/{url[len(MANIFEST_BASE) :]}'
     shell = ws.git(ws.root, 'remote', 'get-url', 'origin')
     m = HTTPS_URL.match(url)
     if m and SSH_URL.match(shell or ''):
@@ -1806,6 +1861,10 @@ def cmd_sync(ws, args):
         ver = refs.get(name, spec.get('version', ''))
         url = clone_url(ws, spec['url'])
         task = ui.Task(name)
+        if not os.path.exists(os.path.join(dst, '.git')) and os.path.isdir(dst) and os.listdir(dst):
+            task.skip('a folder without git, not touched (move it away to clone the repo)')
+            problems.append(name)
+            continue
         if not os.path.isdir(os.path.join(dst, '.git')):
             task.status(f'cloning {url}')
             run(['git', 'clone', '--quiet', url, dst], args)
@@ -2086,7 +2145,8 @@ def cmd_robot(ws, args):
             'host': host,
             'arch': args.arch or 'amd64',
             'domain_id': domain_id,
-            'profiles': args.profiles or ','.join(ws.domains()),
+            # default: the big robot, the first system (for a SIMA: --profiles sima,firmware-sima)
+            'profiles': args.profiles or ','.join(next(iter(ws.systems().values()), [])),
             'tag': args.tag or 'stable',
         }
         with ui.Task(f'add {name}') as task:
@@ -2162,8 +2222,11 @@ def cmd_image(ws, args):
     domains = ws.synced_domains()
     if args.target in ('default', 'dev', 'cross', 'runtime') and not domains:
         raise Fail('dev/runtime images need the domains (run: ditx sync)')
+    workers, jobs, _ = auto_jobs()
     env = {
         **os.environ,
+        'WORKERS': str(workers),
+        'JOBS': str(jobs),
         'REGISTRY': ws.registry,
         'TAG': args.tag,
         'ROS_DISTRO': ws.distro,
@@ -2187,11 +2250,13 @@ def cmd_image(ws, args):
         cmd += ['--set', extra]
         if extra.endswith('network=host'):
             cmd += ['--allow', 'network.host']
-    cmd.append(args.target)
+    # bake builds its targets at the same time: one domain after the other fits in the RAM
+    targets = [f'runtime-{d}' for d in domains] if args.target == 'runtime' else [args.target]
     tags = ' + '.join([args.tag] + (getattr(args, 'extra_tags', '') or '').split())
     ui.step(f'images  {ws.distro} · {args.platforms} → {ws.registry}/eurobot-*:{tags}')
     if args.dry_run:
-        run(cmd, args, cwd=ws.root, env=env)
+        for target in targets:
+            run([*cmd, target], args, cwd=ws.root, env=env)
         ui.info('dry run: nothing built' + (' or pushed' if args.push else ''))
         return
     names, steps = [], set()
@@ -2208,12 +2273,13 @@ def cmd_image(ws, args):
             names.append(m.group(1).rsplit('/', 1)[-1].replace('eurobot-', '').split(':')[0])
 
     with ui.Task(args.target if args.target != 'default' else 'images') as task:
-        r = run(cmd, args, check=False, cwd=ws.root, env=env, on_line=on_line)
-        if r.returncode:
-            task.fail('build failed')
-            errors = [x for x in r.stdout.splitlines() if 'ERROR' in x or 'error' in x]
-            ui.show_tail(errors[-15:] or r.stdout.splitlines())
-            raise Fail('image build failed')
+        for target in targets:
+            r = run([*cmd, target], args, check=False, cwd=ws.root, env=env, on_line=on_line)
+            if r.returncode:
+                task.fail(f'{target} failed')
+                errors = [x for x in r.stdout.splitlines() if 'ERROR' in x or 'error' in x]
+                ui.show_tail(errors[-15:] or r.stdout.splitlines())
+                raise Fail('image build failed')
         built = ', '.join(dict.fromkeys(names)) or args.target
         task.status(f'{built}  ({"pushed" if args.push else "loaded"}, {len(steps)} steps)')
 

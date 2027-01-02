@@ -85,11 +85,14 @@ RUN find /tmp/domains -name COLCON_IGNORE -printf '%h\0' | xargs -0r rm -rf \
 FROM toolchain AS dev
 COPY --from=base-build /opt/eurobot/base /opt/eurobot/base
 COPY --from=manifests /tmp/domains /tmp/manifests
+# One domain at a time: domains of different systems may vendor the same package (Nav2)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update \
  && source /opt/ros/${ROS_DISTRO}/setup.bash && source /opt/eurobot/base/install/setup.bash \
- && rosdep install -y --from-paths /tmp/manifests --ignore-src --rosdistro ${ROS_DISTRO} \
+ && for d in /tmp/manifests/*/; do \
+      rosdep install -y --from-paths "$d" --ignore-src --rosdistro ${ROS_DISTRO} || exit 1; \
+    done \
  && rm -rf /tmp/manifests \
  && mkdir -p /ccache && chmod 777 /ccache
 USER dit
@@ -123,11 +126,16 @@ USER dit
 ############# domain-build / runtime: one image per domain (ARG DOMAIN) #############
 FROM dev AS domain-build
 ARG DOMAIN
+# Set by `ditx image` from the cores and the RAM, like `ditx build`: unlimited, colcon starts one
+# package per core with one compiler per core each, and Nav2 alone needs more RAM than a laptop has
+ARG WORKERS=1
+ARG JOBS=2
 COPY --chown=ditx domains/${DOMAIN} /src/${DOMAIN}
-RUN source /opt/ros/${ROS_DISTRO}/setup.bash && source /opt/eurobot/base/install/setup.bash \
+RUN export MAKEFLAGS=-j${JOBS} \
+ && source /opt/ros/${ROS_DISTRO}/setup.bash && source /opt/eurobot/base/install/setup.bash \
  && sudo mkdir -p /opt/eurobot/${DOMAIN} && sudo chown dit /opt/eurobot/${DOMAIN} \
  && colcon --log-base /tmp/log build --base-paths /src/${DOMAIN} --build-base /tmp/build \
-      --install-base /opt/eurobot/${DOMAIN}/install --merge-install \
+      --install-base /opt/eurobot/${DOMAIN}/install --merge-install --parallel-workers ${WORKERS} \
       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 
 FROM base AS runtime

@@ -44,6 +44,28 @@ def parse_env_file(path):
     return out
 
 
+def parse_systems(path):
+    """{system: [domain, ...]} from contract.yaml: the domains that share one ROS graph.
+
+    Read by hand (`name: [a, b]` lines under `systems:`): the host needs no PyYAML.
+    gen_contract.py validates the file with a real parser.
+    """
+    systems, inside = {}, False
+    try:
+        with open(path, encoding='utf-8') as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return systems
+    for line in lines:
+        if re.match(r'[^\s#]', line):
+            inside = line.startswith('systems:')
+            continue
+        m = re.match(r'\s+(\w+):\s*\[([^\]]*)\]', line) if inside else None
+        if m:
+            systems[m.group(1)] = [d.strip() for d in m.group(2).split(',') if d.strip()]
+    return systems
+
+
 def parse_repos(path):
     """Minimal reader for the vcstool .repos format (the subset vcs export writes)."""
     repos, cur = {}, None
@@ -168,6 +190,17 @@ class Workspace:
         """Domain names declared in the repos file (path domains/<name>)."""
         return [p.split('/', 1)[1] for p in self.repos() if p.startswith('domains/')]
 
+    def systems(self):
+        """{system: [domain, ...]} of contract.yaml, limited to the domains in ditx.repos.
+        Domains no system names (a contract from before systems) form one system together."""
+        known = self.domains()
+        path = os.path.join(self.root, 'base', 'eurobot_common', 'contract.yaml')
+        out = {s: [d for d in ds if d in known] for s, ds in parse_systems(path).items()}
+        rest = [d for d in known if not any(d in ds for ds in out.values())]
+        if rest:
+            out['default'] = rest
+        return {s: ds for s, ds in out.items() if ds}
+
     def domain_path(self, name):
         return os.path.join(self.root, 'domains', name)
 
@@ -263,7 +296,9 @@ class Workspace:
         return os.path.join(self.root, 'build', self.build_tag(arch), name)
 
     def git(self, path, *args, check=False):
-        r = subprocess.run(['git', '-C', path, *args], capture_output=True, text=True)
+        # a domain folder that is no repo (yet) must not answer with the shell repo's state
+        env = {**os.environ, 'GIT_CEILING_DIRECTORIES': os.path.realpath(self.root)}
+        r = subprocess.run(['git', '-C', path, *args], capture_output=True, text=True, env=env)
         if check and r.returncode:
             raise RuntimeError(r.stderr.strip())
         return r.stdout.strip() if r.returncode == 0 else ''
