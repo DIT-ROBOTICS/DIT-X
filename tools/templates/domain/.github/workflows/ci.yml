@@ -1,5 +1,5 @@
-# Lint, build and test this domain inside the shared workspace, plus the
-# integration test with every other domain. All logic lives in the shell repo
+# Lint, build and test this domain, run it together with the published images of the other
+# domains, and publish ghcr.io/dit-robotics/eurobot-__DOMAIN__. All logic lives in the shell repo
 # (DIT-ROBOTICS/DIT-X), so every domain is checked the same way.
 name: ci
 
@@ -7,11 +7,20 @@ on:
   pull_request:
   push:
     branches: [develop, main]
+    tags: ['v*.*.*']
   workflow_dispatch:   # run it by hand: Actions tab -> ci -> Run workflow
+    inputs:
+      shell-ref:
+        description: Test against this DIT-X branch (empty = develop); such a run publishes nothing
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   ci:
     uses: DIT-ROBOTICS/DIT-X/.github/workflows/domain-ci.yml@develop
     with:
       domain: __DOMAIN__
-    secrets: inherit
+      shell-ref: ${{ inputs.shell-ref }}

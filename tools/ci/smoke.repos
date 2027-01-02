@@ -1,0 +1,6 @@
+# The workspace of tools/ci/smoke.sh: one generated domain in place of the private repos.
+repositories:
+  domains/sima:
+    type: git
+    url: https://github.com/DIT-ROBOTICS/DIT-X.git
+    version: develop

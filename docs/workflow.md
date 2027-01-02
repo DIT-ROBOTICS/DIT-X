@@ -52,17 +52,18 @@ flowchart LR
 1. Branch from `develop`, commit with [Conventional Commits](https://www.conventionalcommits.org/)
    (`feat(localization): fuse lidar beacons`). The `commit-msg` hook checks it
    (`pre-commit install --hook-type commit-msg`).
-2. Open a PR. CI runs lint → build → test, then starts the robot stack the way a robot runs it
-   (runtime images, subnet discovery, a uid without a home) and checks it against the contract.
+2. Open a PR. The CI of a domain repo runs lint → build → test on that domain, then starts the
+   whole system the way a robot runs it (its new image plus the published images of the other
+   domains, subnet discovery, a uid without a home) and checks it against the contract.
    Review starts only when it is green.
-3. Merging to `develop` makes it the source of `:develop` images, which test robots build and run.
+3. Merging to `develop` publishes the `:develop` image, which test robots run.
 4. A release PR `develop → main` is what `:stable` is built from. Competition robots run
    `tag = stable` (or a pinned `vX.Y.Z`) from `config/robots.ini`.
-   After the checks pass, CI publishes the images to GHCR (`:develop`, `:stable`,
-   `:vX.Y.Z`, amd64 + arm64), so `ditx up -r white --pull` updates a robot. A version that is
-   not published (a feature branch) is built on the robot instead (tutorial 14).
-   A weekly job (`ghcr-cleanup.yml`) keeps `develop`, `stable`, every `vX.Y.Z` and the 10 newest
-   `sha-*` tags per image, and deletes the rest.
+   After the checks pass, each domain repo publishes its own private image to GHCR (`:develop`,
+   `:stable`, `:vX.Y.Z`) and DIT-X the public `base`, `dev` and `cross` ones
+   ([ADR 0005](adr/0005-domain-images.md)), so `ditx up -r white --pull` updates a robot.
+   `develop`, `stable`, every `vX.Y.Z` and the 10 newest `sha-*` tags per image are kept, the rest
+   is deleted. A release gets the same `vX.Y.Z` tag in DIT-X (first) and in every domain repo.
 5. Pin the domain versions in `ditx.repos` on the release commit. Shell tag + that file
    = the whole robot software, reproducible.
 
@@ -73,5 +74,7 @@ flowchart LR
 1. Edit it, then run `ditx build --base` (a local base layer) and `ditx build` (every domain on top).
 2. `ditx test --integration`. `ditx contract md` regenerates `docs/contract.md`.
 3. PR to the shell, reviewed by the code owners (`.github/CODEOWNERS`).
-4. After merge, domains rebuild against the new base, and robots rebuild their images
-   (tutorial 14, step 3). Overlays built against the old base are refused with a clear message.
+   The CI of this public repo does not see the domains, so this local run is the real check.
+4. Merge DIT-X first. When its `publish` job is done, run the `ci` workflow of every domain repo on
+   `develop`, which builds its image against the new base. Then `ditx up -r <robot> --pull`.
+   Overlays built against the old base are refused with a clear message.

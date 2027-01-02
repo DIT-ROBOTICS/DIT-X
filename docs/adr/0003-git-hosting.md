@@ -1,6 +1,6 @@
 # 0003. Where the repos live: GitHub first, a prepared way to self-managed GitLab
 
-* Status: proposed
+* Status: proposed; step 1 is superseded by [ADR 0005](0005-domain-images.md) (no token needed)
 * Date: 2027-01-02
 
 ## Context
@@ -35,7 +35,5 @@ Nothing in DIT-X may depend on one host: CI only calls `bin/ditx`, repo URLs are
 
 ## Consequences
 
-* One token per repository has to be renewed by hand. It belongs to a machine account with
-  read-only access to the domain repos.
 * Two pipeline definitions have to stay in step. They stay small because the logic is in `ditx ci`.
 * The GitLab pipeline has not run on a real server yet. The first step of a switch is a test group.

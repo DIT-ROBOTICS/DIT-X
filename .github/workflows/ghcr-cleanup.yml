@@ -1,4 +1,5 @@
-# Weekly GHCR retention for the images ci.yml publishes. Every push leaves a sha-<commit> tag
+# Weekly GHCR retention for the images ci.yml publishes (domain-ci.yml does the same for the
+# image of each domain repo, after it publishes). Every push leaves a sha-<commit> tag
 # and, once :develop moves on, an untagged index; this keeps the registry to what is useful:
 #   kept forever   develop, stable, vX.Y.Z
 #   kept           the 10 newest other tags (sha-*) per image
@@ -29,7 +30,7 @@ jobs:
     steps:
       - uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
         with:
-          packages: eurobot-base,eurobot-dev,eurobot-cross,eurobot-main,eurobot-navigation,eurobot-localization,eurobot-vision,eurobot-sima
+          packages: eurobot-base,eurobot-dev,eurobot-cross
           exclude-tags: develop,stable,v*
           keep-n-tagged: 10
           delete-untagged: true

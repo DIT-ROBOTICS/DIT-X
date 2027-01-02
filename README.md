@@ -105,9 +105,10 @@ DIT-X/
 
 ## Moving the repos
 
-The shell repo lives in the `DIT-ROBOTICS` organization; its images go to `ghcr.io/dit-robotics`.
+The shell repo lives in the `DIT-ROBOTICS` organization; images go to `ghcr.io/dit-robotics`.
 The domain repos in `ditx.repos` are the 2027 baselines `DIT-ROBOTICS/Eurobot-Template-<Domain>`
-(private: CI clones them with the `DIT_SYNC_TOKEN` secret, a token with read access to them).
+(private: each one tests itself and publishes its own private image; the CI of this public repo
+never reads them, see [ADR 0005](docs/adr/0005-domain-images.md)).
 Each year's repos start from these templates; point `ditx.repos` at them when they exist.
 
 ROS2X (`ditx app`) still comes from `SeanChangX/ROS2X` (`ghcr.io/seanchangx/ros2x`).

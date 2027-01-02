@@ -22,7 +22,7 @@ import time
 
 from . import __version__, ui
 from .commands import BY_NAME, COMMANDS, GROUPS
-from .workspace import Workspace, auto_jobs, find_root, native_arch
+from .workspace import Robot, Workspace, auto_jobs, find_root, native_arch
 
 
 class Fail(Exception):
@@ -563,7 +563,9 @@ def dev_run(
     cmd += ['--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp/dit-home']
     cmd += ['-e', f'DIT_ROOT={ws.root}', '-e', 'CCACHE_DIR=/ccache', '-e', 'PYTHONUNBUFFERED=1']
     cmd += ['-e', 'PYTHONDONTWRITEBYTECODE=1']  # no __pycache__ in the source tree
-    cmd += ['-v', f'{ws.root}:{ws.root}', '-w', ws.root, '-v', 'eurobot-ccache:/ccache']
+    # a docker volume, or a directory (DIT_CCACHE_DIR): CI saves it between runs
+    ccache = ws.setting('DIT_CCACHE_DIR') or 'eurobot-ccache'
+    cmd += ['-v', f'{ws.root}:{ws.root}', '-w', ws.root, '-v', f'{ccache}:/ccache']
     if mem_gb:
         cmd += ['--memory', f'{mem_gb}g', '--memory-swap', f'{mem_gb}g']
     if arch != native_arch() and not cross:
@@ -1051,6 +1053,16 @@ def cmd_lint(ws, args):
             stop=False,
         )
     )
+    if domains:
+        # only a reminder: a domain's PR must not wait for a PR to this repo
+        plan.append(('dependencies', 'would compare docker/manifests with the domains'))
+        sh.append(
+            section_sh(
+                'dependencies',
+                f'python3 {ws.root}/tools/manifests.py {ws.root} {" ".join(domains)} --check; :',
+                stop=False,
+            )
+        )
     sh.append('exit $fail')
     secs = Sections(None, lint_summary, lint_problems)
     r = dev_run(ws, args, '\n'.join(sh), on_line=secs, plan=plan)
@@ -1685,15 +1697,83 @@ def cmd_overlays(ws, args):
         ui.info(f'no overlays on {robot.name}: everything runs the stable image')
 
 
+IMAGE_ID = "docker image inspect --format '{{.Created}} {{json .RootFS.Layers}}' "
+
+
+def pull_image(image, arch, refresh):
+    """Make `image` for `arch` available here and return the local ref.
+
+    The domain images are private. Only this machine, where you are logged in, talks to the
+    registry; a robot needs neither your token nor internet. Another architecture gets its own
+    tag, so the native one stays what it is (see ensure_image)."""
+    native = arch == native_arch()
+    ref = image if native else f'{image}-{arch}'
+    have = image_arch(ref) == arch
+    if have and not refresh:
+        return ref
+    source = image
+    if not native:
+        digest = platform_digest(image, arch)
+        source = f'{image.rsplit(":", 1)[0]}@{digest}' if digest else ''
+    pull = ['docker', 'pull', '--platform', f'linux/{arch}', source]
+    if source and run(pull, check=False).returncode == 0:
+        if not native:
+            run(['docker', 'tag', source, ref], check=False)
+        return ref
+    if have:
+        ui.warn(f'{image}: not in the registry (or no access), using the copy on this machine')
+        return ref
+    raise Fail(
+        f'cannot pull {image} for {arch}.\n'
+        f'  The domain images are private, log in once:  gh auth refresh -s read:packages && '
+        f'gh auth token | docker login ghcr.io -u <GitHub account> --password-stdin\n'
+        f'  Or build it here:  ditx image --target runtime --tag {image.rsplit(":", 1)[1]}'
+    )
+
+
+def fetch_images(t, task, refresh):
+    """Give the robot every image of its stack: the missing ones, with refresh the changed ones."""
+    images = t.read(t.compose('config --images')).split()
+    remote = not t.robot.is_local
+    send = {}
+    for image in sorted(set(images)):
+        there = t.read(f'{IMAGE_ID}{image} 2>/dev/null || true').strip()
+        if there and not refresh:
+            continue
+        task.status(f'pulling {image}')
+        ref = pull_image(image, t.robot.arch if remote else native_arch(), refresh)
+        here = subprocess.run(
+            ['bash', '-c', IMAGE_ID + shlex.quote(ref)], capture_output=True, text=True
+        ).stdout.strip()
+        if remote and here != there:
+            send[ref] = image
+    if not send:
+        return
+    names = ', '.join(x.rsplit('/', 1)[-1] for x in send.values())
+    task.status(f'sending {names} to {t.robot.host} (the first time takes minutes)')
+    ui.command(f'docker save {" ".join(send)} | ssh {t.robot.host} docker load')
+    retag = ''.join(f' && docker tag {r} {i} && docker rmi {r}' for r, i in send.items() if r != i)
+    with subprocess.Popen(['docker', 'save', *send], stdout=subprocess.PIPE) as save:
+        load = subprocess.run(
+            t._cmd(f'docker load{retag}'), stdin=save.stdout, capture_output=True, text=True
+        )
+        save.stdout.close()
+    if save.returncode or load.returncode:
+        ui.show_tail((load.stdout + load.stderr).splitlines())
+        raise Fail(f'could not send the images to {t.label} (disk full? ssh -> df -h)')
+
+
 def cmd_up(ws, args):
     robot = get_robot(ws, args.robot)
     t = Target(ws, robot, args)
     with ui.Task(robot.name) as task:
         task.status('writing compose.yaml + .env')
         t.write_stack_files()
-        if args.pull:
-            task.status('pulling images')
-            t.sh(t.compose('pull'))
+        if args.dry_run:
+            what = 'newer or missing' if args.pull else 'missing'
+            ui.command(f'# pull {what} images on this machine, send them to the robot', force=True)
+        else:
+            fetch_images(t, task, args.pull)
         task.status('starting containers')
         t.sh(t.compose('up -d --remove-orphans'))
         verb = 'would start' if args.dry_run else 'up:'
@@ -1764,7 +1844,11 @@ def cmd_contract(ws, args):
                 raise Fail('contract.yaml is invalid')
             task.status('docs/contract.md regenerated' if args.action == 'md' else 'valid')
         return
-    robot = get_robot(ws, args.robot)
+    live_contract(ws, args, get_robot(ws, args.robot))
+
+
+def live_contract(ws, args, robot):
+    """Compare the ROS graph of a running robot with contract.yaml; Fail when it differs."""
     t = Target(ws, robot, args)
     svc = t.running_service()
     with ui.Task('contract') as task:
@@ -2215,13 +2299,69 @@ def ci_tags():
     )
 
 
+def bake_cache(target):
+    """`bake` flags for the cache CI sets in DIT_BAKE_CACHE: type=gha[,scope=x] or type=registry.
+
+    A gha scope holds the cache of its last build only, so every target gets its own."""
+    cache = os.environ.get('DIT_BAKE_CACHE')
+    if not cache:
+        return []
+    if cache.startswith('type=gha'):
+        cache = f'{cache}-{target}' if 'scope=' in cache else f'{cache},scope={target}'
+    return ['--set', f'*.cache-from={cache}', '--set', f'*.cache-to={cache},mode=max']
+
+
 BAKE_STEP = re.compile(r'^#\d+ \[([\w.-]+)(?: ([\w.-]+))? (\d+/\d+)\] (.*)')
 
 
+PLATFORM = re.compile(r'linux/(amd64|arm64)')
+
+
+def prebuilt_context(ws, domain, platforms):
+    """Build context with the install trees `ditx build` made: <arch>/ per platform.
+
+    Hard links, so it costs no space. The fingerprint check of a deploy applies here too: an
+    install built against another base would be refused when the container starts."""
+    out = os.path.join(ws.root, 'build', f'{ws.distro}-prebuilt', domain)
+    shutil.rmtree(out, ignore_errors=True)
+    want = ws.base_fingerprint()
+    for platform in platforms.split(','):
+        m = PLATFORM.fullmatch(platform)
+        if not m:
+            raise Fail(f'--prebuilt: unknown platform {platform!r}')
+        arch = m.group(1)
+        bdir = ws.build_dir(arch, domain)
+        src = os.path.join(bdir, 'install')
+        if not os.path.isdir(src):
+            how = '' if arch == native_arch() else f' --arch {arch}'
+            raise Fail(f'{domain} is not built for {arch}  → ditx build -d {domain}{how}')
+        try:
+            with open(os.path.join(bdir, 'BASE_FINGERPRINT'), encoding='utf-8') as f:
+                have = f.read().strip()
+        except OSError:
+            have = ''
+        if have != want:
+            raise Fail(
+                f'{domain} ({arch}) was built against base {have or "?"}, this checkout has '
+                f'{want}  → ditx build -d {domain}'
+            )
+        shutil.copytree(src, os.path.join(out, arch), symlinks=True, copy_function=os.link)
+    return out
+
+
+def image_source(ws, domain):
+    """(repo url, commit) a runtime image is labelled with: the domain repo, not this one."""
+    url = ws.repos().get(f'domains/{domain}', {}).get('url', '')
+    return re.sub(r'\.git$', '', url), ws.git(ws.domain_path(domain), 'rev-parse', 'HEAD')
+
+
 def cmd_image(ws, args):
-    domains = ws.synced_domains()
-    if args.target in ('default', 'dev', 'cross', 'runtime') and not domains:
-        raise Fail('dev/runtime images need the domains (run: ditx sync)')
+    prebuilt = getattr(args, 'prebuilt', False)
+    wanted = getattr(args, 'domains', None) or []
+    if (prebuilt or wanted) and args.target != 'runtime':
+        raise Fail('--prebuilt and -d are about runtime images: add --target runtime')
+    # base, dev and cross build without any domain: docker/manifests stands in for the missing ones
+    domains = pick_domains(ws, wanted) if args.target == 'runtime' else ws.synced_domains()
     workers, jobs, _ = auto_jobs()
     env = {
         **os.environ,
@@ -2243,20 +2383,24 @@ def cmd_image(ws, args):
     os.makedirs(os.path.join(ws.root, 'domains'), exist_ok=True)
     cmd = ['docker', 'buildx', 'bake', '-f', 'docker/docker-bake.hcl', '--progress=plain']
     cmd.append('--push' if args.push else '--load')
-    cache = os.environ.get('DIT_BAKE_CACHE')  # set by CI: type=gha or type=registry
-    if cache:
-        cmd += ['--set', f'*.cache-from={cache}', '--set', f'*.cache-to={cache},mode=max']
     for extra in os.environ.get('DIT_BAKE_SET', '').split():  # e.g. *.network=host
         cmd += ['--set', extra]
         if extra.endswith('network=host'):
             cmd += ['--allow', 'network.host']
     # bake builds its targets at the same time: one domain after the other fits in the RAM
-    targets = [f'runtime-{d}' for d in domains] if args.target == 'runtime' else [args.target]
+    shared = {'default': ['base', 'dev', 'cross'], 'runtime': []}.get(args.target, [args.target])
+    builds = [(target, env) for target in shared]
+    for d in domains if args.target in ('default', 'runtime') else []:
+        source, revision = image_source(ws, d)
+        extra = {'SOURCE': source, 'REVISION': revision}
+        if prebuilt and not args.dry_run:
+            extra['PREBUILT'] = prebuilt_context(ws, d, args.platforms)
+        builds.append((f'runtime-{d}', {**env, **extra}))
     tags = ' + '.join([args.tag] + (getattr(args, 'extra_tags', '') or '').split())
     ui.step(f'images  {ws.distro} · {args.platforms} → {ws.registry}/eurobot-*:{tags}')
     if args.dry_run:
-        for target in targets:
-            run([*cmd, target], args, cwd=ws.root, env=env)
+        for target, target_env in builds:
+            run([*cmd, *bake_cache(target), target], args, cwd=ws.root, env=target_env)
         ui.info('dry run: nothing built' + (' or pushed' if args.push else ''))
         return
     names, steps = [], set()
@@ -2273,8 +2417,9 @@ def cmd_image(ws, args):
             names.append(m.group(1).rsplit('/', 1)[-1].replace('eurobot-', '').split(':')[0])
 
     with ui.Task(args.target if args.target != 'default' else 'images') as task:
-        for target in targets:
-            r = run([*cmd, target], args, check=False, cwd=ws.root, env=env, on_line=on_line)
+        for target, target_env in builds:
+            command = [*cmd, *bake_cache(target), target]
+            r = run(command, args, check=False, cwd=ws.root, env=target_env, on_line=on_line)
             if r.returncode:
                 task.fail(f'{target} failed')
                 errors = [x for x in r.stdout.splitlines() if 'ERROR' in x or 'error' in x]
@@ -2519,12 +2664,16 @@ def cmd_ci(ws, args):
                 jobs='auto',
                 workers='auto',
                 clangd=False,
-                build_type='RelWithDebInfo',
+                build_type='Release',  # what the robots run is what gets tested (and it is small)
                 clean=False,
             ),
         )
     if args.stage == 'test':
-        return cmd_test(ws, argparse.Namespace(**ns, packages=[], base=True, integration=True))
+        # a domain repo checks out only itself: its integration test is the `stack` stage
+        whole = not args.domains and not ws.missing_domains()
+        return cmd_test(ws, argparse.Namespace(**ns, packages=[], base=whole, integration=whole))
+    if args.stage == 'stack':
+        return ci_stack(ws, args)
     if args.stage == 'image':
         tag, extra = ci_tags()
         push = tag is not None
@@ -2534,13 +2683,81 @@ def cmd_ci(ws, args):
             ws,
             argparse.Namespace(
                 dry_run=args.dry_run,
-                target='default',
+                # -d: the image of a domain repo, from the install trees this pipeline tested
+                target='runtime' if args.domains else 'default',
+                domains=args.domains,
+                prebuilt=bool(args.domains),
                 tag=tag,
                 platforms=os.environ.get('DIT_PLATFORMS', 'linux/amd64'),
                 push=push,
                 extra_tags=extra or '',
             ),
         )
+
+
+def ci_stack(ws, args):
+    """Run the whole system of a domain from runtime images, like a robot, and check the contract.
+
+    What the sim and the unit tests do not cover: the images themselves, subnet discovery and
+    containers under a uid without a home. The image of this domain is the one just built
+    (tag ci); the others are the ones their repos published. A system that cannot be compared
+    (an image is missing, or built for another base while a contract change is being rolled out)
+    is reported and skipped, so the first repo of a coordinated change can still merge."""
+    peer_tag = 'develop' if ci_tags()[0] in (None, 'develop') else 'stable'
+    domains = pick_domains(ws, args.domains)
+    image = f'{ws.registry}/eurobot-{{}}:{{}}'.format
+    for system, members in ws.systems().items():
+        mine = [d for d in members if d in domains]
+        if not mine:
+            continue
+        robot = Robot(name='ci', domain_id='77', profiles=members, tag='ci')
+        if args.dry_run:
+            ui.planned(system, f'would start {", ".join(members)} from images and check them')
+            continue
+        want, skip = ws.base_fingerprint(), ''
+        for d in members:
+            if d in mine:
+                if not image_arch(image(d, 'ci')):
+                    raise Fail(
+                        f'no image {image(d, "ci")}  → ditx image --target runtime -d {d} --tag ci'
+                    )
+                continue
+            try:
+                ref = pull_image(image(d, peer_tag), native_arch(), refresh=True)
+            except Fail:
+                skip = f'no access to {image(d, peer_tag)} (not published yet?)'
+                break
+            r = subprocess.run(
+                ['docker', 'run', '--rm', '--entrypoint', 'cat', ref]
+                + ['/opt/eurobot/base/FINGERPRINT'],
+                capture_output=True,
+                text=True,
+            )
+            if r.stdout.strip() != want:
+                skip = f'{image(d, peer_tag)} has base {r.stdout.strip()}, this checkout {want}'
+                break
+            run(['docker', 'tag', ref, image(d, 'ci')])
+        if skip:
+            ui.warn(f'{system}: whole system not tested, {skip}')
+            if os.environ.get('GITHUB_ACTIONS'):
+                print(f'::warning title=system {system} not tested::{skip}')
+            continue
+        t = Target(ws, robot, args)
+        t.write_stack_files()
+        try:
+            t.sh(t.compose('up -d --remove-orphans'))
+            for left in range(5, -1, -1):  # the domains need a few seconds to come up
+                try:
+                    live_contract(ws, args, robot)
+                    break
+                except Fail:
+                    if not left:
+                        for d in members:
+                            print(t.read(t.compose(f'logs --tail 20 {d}')))
+                        raise
+                    time.sleep(10)
+        finally:
+            t.sh(t.compose('down'), check=False)
 
 
 def cmd_init(ws, args):

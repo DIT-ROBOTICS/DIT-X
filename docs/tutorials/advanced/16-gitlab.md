@@ -3,23 +3,17 @@
 DIT-X 預設使用 GitHub。本章說明如何改用自架的 GitLab：平常不需要閱讀，只有在 GitHub 的方案無法使用，或團隊決定搬遷時才會用到。取捨與結論請見 [ADR 0003](../../adr/0003-git-hosting.md)。
 
 !!! warning "先確認真的需要搬"
-    CI 卡在缺少 `DIT_SYNC_TOKEN`，**不需要** GitHub Team 就能解決：免費方案的 private repo 不能使用 *organization* secret，但可以使用 *repository* secret。在 DIT-X 與每個 domain repo 各設定一次即可，見下方「[方案 A](#a-github-repository-secret)」。
+    GitHub 上的 CI 不需要任何自訂 token，也不需要 GitHub Team（[ADR 0005](../../adr/0005-domain-images.md)）。只有 private repo 的 Actions 分鐘數不夠用時才需要考慮，見下方「[方案 A](#a-self-hosted-runner)」。
 
 !!! note "尚未在真正的 GitLab 上驗證"
     本章的檔案都在本機檢查過（compose 設定、搬遷腳本以本機 repo 實測），但 pipeline 還沒有在 GitLab 伺服器上執行過。第一次啟用時，請先用一個測試 group 走完整個流程。
 
-## 方案 A：GitHub repository secret { #a-github-repository-secret }
+## 方案 A：GitHub 加上 self-hosted runner { #a-self-hosted-runner }
 
-1. 以團隊的機器帳號（不要用個人帳號）建立 **fine-grained personal access token**：Resource owner 選 `DIT-ROBOTICS`，Repository access 只選各 domain repo，Permissions 只開 **Contents: Read-only**，並設定到期日。
-2. 在 DIT-X 與每個 domain repo 執行一次。指令會提示你貼上 token，token 不會留在 shell 的歷史紀錄中：
+private repo 的 Actions 分鐘數有每月上限，用完後工作會停止。self-hosted runner 不計入額度：在實驗室的電腦安裝 GitHub 的 runner，只提供給 **private 的 domain repo** 使用，再把 `domain-ci.yml` 的 `runs-on` 改成它的標籤。
 
-    ```bash
-    gh secret set DIT_SYNC_TOKEN --repo DIT-ROBOTICS/DIT-X
-    ```
-
-3. 在 Actions 頁面重新執行失敗的 workflow。
-
-private repo 的 Actions 額度有限，額度用完後工作會停止。self-hosted runner 不計入額度。
+!!! danger "不要把 self-hosted runner 提供給公開的 DIT-X"
+    任何人都能對公開 repo 開 PR，等於能在實驗室的電腦上執行程式。
 
 ## 方案 B：自架 GitLab
 
@@ -142,7 +136,6 @@ infra/gitlab/backup.sh /mnt/nas/gitlab
 |---|---|
 | `.github/workflows/ci.yml` | `.gitlab-ci.yml` |
 | `.github/workflows/domain-ci.yml` | `.gitlab/ci/domain.yml` |
-| `DIT_SYNC_TOKEN` | 不需要，使用 `CI_JOB_TOKEN` |
 | GHCR | Container registry |
 | `docs.yml` / `release.yml` | `pages` / `release` job |
 | `ghcr-cleanup.yml` | registry cleanup policy |
