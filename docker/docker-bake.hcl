@@ -6,9 +6,12 @@ variable "TAG"        { default = "local" }
 variable "ROS_DISTRO" { default = "humble" }
 variable "PLATFORMS"  { default = "linux/amd64" }
 # space separated, filled from ditx.repos by `ditx image`
-variable "DOMAINS"    { default = "main navigation localization vision" }
+variable "DOMAINS"    { default = "main navigation localization vision sima" }
 # extra tags, space separated (e.g. "stable sha-1a2b3c4")
 variable "EXTRA_TAGS" { default = "" }
+# compile limits per domain, set by `ditx image`
+variable "WORKERS"    { default = "1" }
+variable "JOBS"       { default = "2" }
 # commit the images are built from (OCI revision label), set by `ditx image`
 variable "REVISION"   { default = "" }
 
@@ -73,7 +76,7 @@ target "runtime" {
   matrix   = { d = compact(split(" ", DOMAINS)) }
   inherits = ["_common"]
   target   = "runtime"
-  args     = { ROS_DISTRO = ROS_DISTRO, DOMAIN = d }
+  args     = { ROS_DISTRO = ROS_DISTRO, DOMAIN = d, WORKERS = WORKERS, JOBS = JOBS }
   tags     = tags("eurobot-${d}")
   labels   = labels("eurobot-${d}", "Runtime image of the ${d} domain: what a robot runs (ditx up / deploy)")
 }

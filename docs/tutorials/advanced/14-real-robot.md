@@ -31,6 +31,14 @@ DIT-Scripts 在每台機器人上建立以下帳號，全部都在 `docker` 群�
 
 整個資料夾的擁有者是 `ditrobotics`，群組是 `docker`（設定了 setgid），容器也以同一個群組執行。因此不論用哪個帳號部署，都能覆蓋或清理其他帳號推送的 overlay，不會遇到權限問題。容器也會加入 `dialout` 群組，所以不論誰部署，都能開啟 `/dev/dit-*` 序列埠裝置。
 
+另外有兩樣東西由 DIT-Scripts 提供，容器直接使用：
+
+| 機器人上 | 使用的容器 | 內容 |
+|---|---|---|
+| `/home/share/data` | `main`、`navigation` | 網頁寫入的 `button.json`、`sima.json`，以及 `robot_config.yaml`、`rival_params.yaml`。`sim` 對應到 `.sim-robot/data` |
+| `/dev/lidar`、Phidgets IMU（USB） | `localization` | 由 DIT-Scripts 的 udev 規則命名並開放權限 |
+| `/dev/chassis`、`/dev/mission` | `uros-chassis`、`uros-mission`（profile `firmware`） | 底盤與機構兩塊板子的序列埠，鮑率 115200 |
+
 ## 前置條件
 
 - 已完成 [10 管理機器人](../intermediate/10-robots.md)
@@ -62,7 +70,7 @@ sudo infra/robot/install.sh
 
 - 此指令可重複執行，只會修正偏離預期的部分；`--uninstall` 會移除 timer 與指令碼，但保留資料。
 - 資料夾的擁有者是執行 `sudo` 的那個帳號（`ditrobotics`），若要指定其他帳號，請加上 `--user <name>`。`install.sh` 也會確認所有 DIT-Scripts 帳號都在 `docker` 與 `dialout` 群組中。
-- 請先修改 `infra/robot/udev/` 中的序號預留位置，`/dev/dit-lidar` 這類固定裝置名稱才會生效。
+- 裝置名稱（`/dev/chassis`、`/dev/mission`、`/dev/lidar`、IMU 權限）由 DIT-Scripts 的 udev 規則提供，規則以**板子序號**辨識。換過板子或新的機器人要先確認 `ls -l /dev/chassis /dev/mission /dev/lidar` 都存在，少了就在 DIT-Scripts 的 `udev/80-dit.rules` 補上序號。
 - **務必安裝 chrony**：多台電腦的日誌時間戳記必須一致。
 
 ### 3. 準備機器人的 image
@@ -83,9 +91,12 @@ bin/ditx image --target runtime --tag stable    # tag 與 robots.ini 中的 tag 
 
 ```bash
 ditx doctor -r white
-ditx up -r white
+DIT_TEAM=blue ditx up -r white      # 本場的顏色：blue 或 yellow
 ditx contract live -r white
 ```
+
+!!! warning "每場都要指定 `DIT_TEAM`"
+    localization 在啟動時就決定起始位置與 beacon 座標，**網頁之後送出的方案改不了它**。沒有指定時，所有 domain 都是黃方。換邊要用新的顏色重新執行 `ditx up`；`ditx deploy` 沒有指定時會沿用機器人目前的顏色。若方案與 localization 的顏色相反，main 的日誌會持續出現 `the plan is for blue, but localization is at …`。
 
 之後 `deploy`、`rollback`、`logs`、`overlays` 的用法與 [07](../intermediate/07-deploy.md)、[08](../intermediate/08-debugging.md) 完全相同，只需將 `-r sim` 改為 `-r white`。
 

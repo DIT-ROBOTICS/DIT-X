@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate C++/Python/Markdown from contract.yaml.
 
-Usage: gen_contract.py CONTRACT {--cpp OUT | --py OUT | --md OUT | --check}
+Usage: gen_contract.py CONTRACT {--cpp OUT | --py OUT | --md OUT | --check | --systems}
+--systems prints one line per system: its name, then its domains.
 Validation errors exit 1 with a message that points at the offending entry.
 """
 
@@ -21,7 +22,7 @@ CPP_DURABILITY = {'volatile': 'durability_volatile', 'transient_local': 'transie
 NAME_RE = re.compile(r'^/robot/[a-z0-9_]+(/[a-z0-9_]+)+$')
 # names fixed by micro-ROS firmware (`firmware: true`) or by a system outside the workspace
 # (`external: true`) only need to be valid ROS names
-FIXED_NAME_RE = re.compile(r'^(/[a-z0-9_]+)+$')
+FIXED_NAME_RE = re.compile(r'^(/[A-Za-z_][A-Za-z0-9_]*)+$')
 # not a domain: the micro-ROS boards behind the micro-ROS agent (robots.ini profile firmware)
 FIRMWARE = 'firmware'
 TYPE_RE = re.compile(r'^[a-z0-9_]+/(msg|srv|action)/[A-Z][A-Za-z0-9]*$')
@@ -32,11 +33,32 @@ def fail(msg):
     sys.exit(f'contract.yaml: {msg}')
 
 
+def check_systems(c, domains):
+    """Every domain is in exactly one system (the domains of one ROS graph)."""
+    systems = c.get('systems')
+    if not isinstance(systems, dict) or not systems:
+        fail('missing systems (which domains run together in one ROS graph)')
+    owner = {}
+    for system, members in systems.items():
+        if not isinstance(members, list) or not members:
+            fail(f'systems.{system}: must be a non-empty list of domains')
+        for d in members:
+            if d not in domains:
+                fail(f'systems.{system}: {d!r} is not a domain')
+            if d in owner:
+                fail(f'systems.{system}: {d} is already in system {owner[d]}')
+            owner[d] = system
+    missing = [d for d in domains if d not in owner]
+    if missing:
+        fail(f'domains without a system: {", ".join(missing)}')
+
+
 def load(path):
     with open(path, encoding='utf-8') as f:
         c = yaml.safe_load(f)
     domains = c.get('domains') or fail('missing domains')
     who = set(domains) | {'*'}
+    check_systems(c, domains)
     for name, q in (c.get('qos') or {}).items():
         for k, allowed in QOS_KEYS.items():
             if q.get(k) not in allowed:
@@ -54,10 +76,10 @@ def load(path):
             where = f'{section}.{key}'
             if not KEY_RE.match(key):
                 fail(f'{where}: key must be UPPER_SNAKE_CASE')
-            for flag in ('firmware', 'hardware', 'external'):
+            for flag in ('firmware', 'hardware', 'external', 'lazy'):
                 if not isinstance(t.get(flag, False), bool):
                     fail(f'{where}: {flag} must be true or false')
-                if flag in t and section != 'topics':
+                if flag in t and flag != 'external' and section != 'topics':
                     fail(f'{where}: {flag} is only allowed on topics')
             fw = t.get('firmware', False)
             fixed = fw or t.get('external', False)
@@ -72,6 +94,11 @@ def load(path):
             names[t['name']] = where
             if not TYPE_RE.match(t.get('type', '')) or t['type'].split('/')[1] != kind:
                 fail(f'{where}: type must look like pkg/{kind}/Type')
+            for alt in t.get('alt_types', []):
+                if not fw:
+                    fail(f'{where}: alt_types is only for firmware topics')
+                if not TYPE_RE.match(alt) or alt.split('/')[1] != kind or alt == t['type']:
+                    fail(f'{where}: alt_types entry {alt!r} must be another pkg/{kind}/Type')
             if section == 'topics' and t.get('qos') not in c['qos']:
                 fail(f'{where}: qos must be one of {list(c["qos"])}')
             allowed = who | {FIRMWARE} if fw else who
@@ -160,6 +187,7 @@ def gen_py(c):
         'from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy',
         '',
         f'DOMAINS = {tuple(c["domains"])!r}',
+        f'SYSTEMS = {({k: tuple(v) for k, v in c["systems"].items()})!r}',
         '',
     ]
     for name, q in c['qos'].items():
@@ -214,6 +242,15 @@ def gen_md(c):
         '',
         '> Generated from `base/eurobot_common/contract.yaml` by `ditx contract md`. Do not edit.',
         '',
+        '## Systems',
+        '',
+        'The domains of one system run together in one ROS graph (one `ROS_DOMAIN_ID`). A topic '
+        'between two systems is carried by a domain bridge.',
+        '',
+        '| system | domains |',
+        '|---|---|',
+        *(f'| `{name}` | {", ".join(members)} |' for name, members in c['systems'].items()),
+        '',
         '## QoS profiles',
         '',
         '| profile | reliability | durability | history | depth |',
@@ -236,10 +273,11 @@ def gen_md(c):
         '|---|---|---|---|---|---|---|',
     ]
     for t in c.get('topics', {}).values():
-        notes = [n for n in ('firmware', 'external', 'hardware') if t.get(n)]
+        notes = [n for n in ('firmware', 'external', 'hardware', 'lazy') if t.get(n)]
+        types = ' or '.join(f'`{x}`' for x in [t['type'], *t.get('alt_types', [])])
         doc = (f'*({", ".join(notes)})* ' if notes else '') + t.get('doc', '')
         out.append(
-            f'| `{t["name"]}` | `{t["type"]}` | {t["qos"]} | {t["publisher"]} | '
+            f'| `{t["name"]}` | {types} | {t["qos"]} | {t["publisher"]} | '
             f'{", ".join(t.get("subscribers", []))} | {t.get("rate_hz", "")} | {doc} |'
         )
     out += [
@@ -247,7 +285,8 @@ def gen_md(c):
         '*firmware*: name fixed by the micro-ROS firmware; `firmware` = the boards behind the '
         'micro-ROS agent. *external*: name fixed by a system outside this workspace that runs '
         'on the robot (e.g. a web dashboard). *hardware*: no publisher without the robot '
-        'hardware, so the sim integration test does not require one.',
+        'hardware, so the sim integration test does not require one. *lazy*: the publisher only '
+        'exists once the match runs.',
     ]
     for section, title in (('services', 'Services'), ('actions', 'Actions')):
         out += [
@@ -273,8 +312,12 @@ def main():
     g.add_argument('--py')
     g.add_argument('--md')
     g.add_argument('--check', action='store_true')
+    g.add_argument('--systems', action='store_true')
     a = ap.parse_args()
     c = load(a.contract)
+    if a.systems:
+        for name, members in c['systems'].items():
+            print(name, *members)
     for path, fn in ((a.cpp, gen_cpp), (a.py, gen_py), (a.md, gen_md)):
         if path:
             with open(path, 'w', encoding='utf-8') as f:

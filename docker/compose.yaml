@@ -18,10 +18,15 @@ x-ros: &ros
   group_add: [dialout]     # serial devices (/dev/dit-*, udev GROUP=dialout)
   volumes:
     # host side: /home/share/eurobot/{run,.,logs} on a robot, .sim-robot/ for the sim
-    - ${EUROBOT_RUN_DIR:-/home/share/eurobot/run}:/run/eurobot:ro
-    - ${EUROBOT_LIB_DIR:-/home/share/eurobot}:/var/lib/eurobot:ro
-    - ${EUROBOT_LOG_DIR:-/home/share/eurobot/logs}:/var/log/eurobot
-    - /etc/localtime:/etc/localtime:ro
+    - &run ${EUROBOT_RUN_DIR:-/home/share/eurobot/run}:/run/eurobot:ro
+    - &lib ${EUROBOT_LIB_DIR:-/home/share/eurobot}:/var/lib/eurobot:ro
+    - &log ${EUROBOT_LOG_DIR:-/home/share/eurobot/logs}:/var/log/eurobot
+    - &time /etc/localtime:/etc/localtime:ro
+
+# Files other systems on the robot share with us (DIT-Scripts' /home/share/data; the 2026 web page
+# writes button.json and sima.json there). The folder, not single files: a file that is replaced
+# would leave the container with the old one.
+x-data: &data ${EUROBOT_DATA_DIR:-/home/share/data}:/home/share/data
 
 x-env: &env
   ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
@@ -29,6 +34,7 @@ x-env: &env
   CYCLONEDDS_URI: ${CYCLONEDDS_URI:-file:///opt/eurobot/cyclonedds.xml}
   RCUTILS_COLORIZED_OUTPUT: "0"     # log files stay plain text (grep, AI summaries)
   ROBOT: ${ROBOT:-sim}
+  DIT_TEAM: ${DIT_TEAM:-}            # blue / yellow for this match; empty = the robot's own default
   EUROBOT_LOG_DIR: /var/log/eurobot
   EUROBOT_ALLOW_SKEW: ${EUROBOT_ALLOW_SKEW:-0}
   # robot accounts have no passwd entry in the image (HOME=/): keep ~/.ros writable for exec'd tools
@@ -40,37 +46,71 @@ services:
     profiles: [main]
     image: ${REGISTRY:-ghcr.io/dit-robotics}/eurobot-main:${TAG:-stable}
     environment: {<<: *env, EUROBOT_CONTAINER: main}
+    volumes: [*run, *lib, *log, *time, *data]     # mission sequence, SIMA plan, robot_config.yaml
 
   navigation:
     <<: *ros
     profiles: [navigation]
     image: ${REGISTRY:-ghcr.io/dit-robotics}/eurobot-navigation:${TAG:-stable}
     environment: {<<: *env, EUROBOT_CONTAINER: navigation}
+    volumes: [*run, *lib, *log, *time, *data]     # rival_params.yaml, which docking also writes
 
   localization:
     <<: *ros
     profiles: [localization]
     image: ${REGISTRY:-ghcr.io/dit-robotics}/eurobot-localization:${TAG:-stable}
     environment: {<<: *env, EUROBOT_CONTAINER: localization}
-    # real sensors: uncomment and use the udev symlinks from infra/robot/udev
-    # devices: ["/dev/dit-lidar:/dev/dit-lidar", "/dev/dit-imu:/dev/dit-imu"]
+    # Lidar: /dev/lidar -> ttyUSB* (major 188). IMU: a Phidget, no serial port, libusb opens it
+    # below /dev/bus/usb (189). DIT-Scripts' udev rules name the one and open both. All of /dev
+    # like vision below: `devices:` would keep the container from starting while a sensor is
+    # unplugged, and lose it when it is plugged in again.
+    device_cgroup_rules: ["c 188:* rmw", "c 189:* rmw"]
+    volumes: [*run, *lib, *log, *time, "/dev:/dev"]
 
   vision:
     <<: *ros
     profiles: [vision]
     image: ${REGISTRY:-ghcr.io/dit-robotics}/eurobot-vision:${TAG:-stable}
     environment: {<<: *env, EUROBOT_CONTAINER: vision}
-    # cameras: device_cgroup_rules: ["c 81:* rmw", "c 189:* rmw"] + /dev:/dev
+    # RealSense cameras: /dev/video* (major 81) and USB (189). They come and go with every USB
+    # reset, so the container sees all of /dev but may only open these two kinds of device.
+    # `volumes` and `group_add` replace the lists of x-ros: repeat what it has.
+    group_add: [dialout, video, plugdev]
+    device_cgroup_rules: ["c 81:* rmw", "c 189:* rmw"]
+    volumes: [*run, *lib, *log, *time, "/dev:/dev"]
 
-  # micro-ROS agent for the STM32 boards; serial device from infra/robot/udev
-  uros-agent:
+  # One SIMA (a robot of its own: its robots.ini entry has profiles = sima,firmware-sima)
+  sima:
+    <<: *ros
+    profiles: [sima]
+    image: ${REGISTRY:-ghcr.io/dit-robotics}/eurobot-sima:${TAG:-stable}
+    environment: {<<: *env, EUROBOT_CONTAINER: sima}
+
+  # micro-ROS agents: one per board, each on its own serial port. The big robot has two, named by
+  # DIT-Scripts' udev rules: the chassis (wheels: /cmd_vel in, /wheel_pose out) and the mission
+  # board (start cord, suction, arms). All of /dev, but only serial ports may be opened, so an
+  # agent starts without its board and finds it when it is plugged in.
+  uros-chassis: &uros
     profiles: [firmware]
     image: microros/micro-ros-agent:${ROS_DISTRO:-humble}
     network_mode: host
     restart: unless-stopped
-    command: serial --dev ${UROS_DEVICE:-/dev/dit-stm32} -b ${UROS_BAUD:-1000000}
-    devices: ["${UROS_DEVICE:-/dev/dit-stm32}:${UROS_DEVICE:-/dev/dit-stm32}"]
+    stop_grace_period: 3s
+    command: serial --dev ${UROS_CHASSIS_DEVICE:-/dev/chassis} -b ${UROS_BAUD:-115200}
+    device_cgroup_rules: ["c 188:* rmw", "c 166:* rmw"]     # ttyUSB*, ttyACM*
+    volumes: ["/dev:/dev"]
     environment: {ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-0}"}
+
+  uros-mission:
+    <<: *uros
+    command: serial --dev ${UROS_MISSION_DEVICE:-/dev/mission} -b ${UROS_BAUD:-115200}
+
+  # The one board of a SIMA, on the UART of its Raspberry Pi
+  uros-sima:
+    <<: *uros
+    profiles: [firmware-sima]
+    command: serial --dev ${UROS_SIMA_DEVICE:-/dev/ttyAMA0} -b ${UROS_SIMA_BAUD:-1000000}
+    device_cgroup_rules: ["c 204:* rmw"]     # ttyAMA*
 
   # Live CPU / RAM / disk / network / per-container metrics at http://<robot>:19999
   netdata:

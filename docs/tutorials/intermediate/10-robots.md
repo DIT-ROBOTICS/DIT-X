@@ -60,7 +60,7 @@ ditx robot add white --host DIT-2026-11
 | `--user` | 你的 `DIT_ROBOT_USER` | 將特定的 SSH 帳號寫入 `robots.ini`（所有人都用這個帳號連線） |
 | `--domain-id` | hostname 中的數字 | 僅在硬體或網路未遵循命名規則時需要指定 |
 | `--arch` | `amd64` | `arm64`：Raspberry Pi、Jetson（請參閱 [14](../advanced/14-real-robot.md)） |
-| `--profiles` | 所有 domain | 此機器人執行的容器；額外選項包括 `firmware`（micro-ROS agent）與 `monitoring`（netdata） |
+| `--profiles` | 所有 domain | 此機器人執行的容器；額外選項包括 `firmware`（底盤與機構的 micro-ROS agent）、`firmware-sima`（SIMA 的 micro-ROS agent）與 `monitoring`（netdata） |
 | `--tag` | `stable` | 要執行的 image：`stable`、`develop` 或固定版本 `vX.Y.Z` |
 
 !!! warning "domain id 要和機器人一致"

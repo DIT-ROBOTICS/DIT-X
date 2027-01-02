@@ -17,7 +17,7 @@
 
 This is the **shell repo** of the Eurobot software. It holds the tooling, CI/CD, images and the
 shared interfaces that every team builds on. The team code lives in domain repos
-(`Eurobot-Main`, `Eurobot-Navigation`, `Eurobot-Localization`, `Eurobot-Vision`) that
+(`Eurobot-Main`, `Eurobot-Navigation`, `Eurobot-Localization`, `Eurobot-Vision`, `Eurobot-SIMA`) that
 `ditx sync` puts under `domains/`.
 
 The repo is season-independent: each year continues on `develop`, and releases are

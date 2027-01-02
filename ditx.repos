@@ -7,8 +7,8 @@
 # (CI: DIT_REF_LOCALIZATION=feat/ekf)
 repositories:
   # The 2027 baselines (Eurobot-Template-<Domain>, private: CI needs the DIT_SYNC_TOKEN secret).
-  # main: the 2026 main code is still on its adoption branch (Eurobot-Template-Main#2);
-  # back to develop once that PR is merged.
+  # Branches: this repo and the domains change together (contract.yaml), so CI can only pass with
+  # the matching domain branches. Back to develop, one by one, once their PRs are merged.
   domains/main:
     type: git
     url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Main.git
@@ -16,12 +16,17 @@ repositories:
   domains/navigation:
     type: git
     url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Navigation.git
-    version: develop
+    version: fix/third-party-test-flakes
   domains/localization:
     type: git
     url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Localization.git
-    version: develop
+    version: feat/adopt-2026-localization
   domains/vision:
     type: git
     url: https://github.com/DIT-ROBOTICS/Eurobot-Template-Vision.git
+    version: feat/adopt-2026-vision
+  # the small robots: a system of their own (contract.yaml `systems`), one robots.ini entry each
+  domains/sima:
+    type: git
+    url: https://github.com/DIT-ROBOTICS/Eurobot-Template-SIMA.git
     version: develop

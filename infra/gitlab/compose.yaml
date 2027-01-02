@@ -1,0 +1,45 @@
+# Self-managed GitLab CE for the team (docs/tutorials/advanced/16-gitlab.md).
+# Not part of the robots or of ditx; runs on one lab server:
+#
+#   cd infra/gitlab && cp .env.example .env   # fill in, never commit
+#   docker compose up -d                      # the first start takes several minutes
+#
+# Memory: GitLab recommends 16 GB. The settings below are the ones it documents for small
+# ("memory constrained", 8 GB) servers; on a 16 GB machine delete the marked block.
+name: dit-gitlab
+
+services:
+  gitlab:
+    # Pinned. Upgrade one minor at a time, after a backup: https://docs.gitlab.com/update/
+    image: gitlab/gitlab-ce:${GITLAB_VERSION:?set GITLAB_VERSION in .env}
+    hostname: ${GITLAB_HOST:?set GITLAB_HOST in .env}
+    restart: unless-stopped
+    shm_size: 256m
+    ports:
+      - "80:80"      # redirects to https (and answers Let's Encrypt)
+      - "443:443"
+      - "5050:5050"  # container registry
+      - "${GITLAB_SSH_PORT:-2222}:22"
+    volumes:
+      - ${GITLAB_HOME:?set GITLAB_HOME in .env}/config:/etc/gitlab  # holds the secrets: back it up
+      - ${GITLAB_HOME}/logs:/var/log/gitlab
+      - ${GITLAB_HOME}/data:/var/opt/gitlab
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'https://${GITLAB_HOST}'
+        registry_external_url 'https://${GITLAB_HOST}:5050'
+        gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT:-2222}
+        gitlab_rails['time_zone'] = 'Asia/Taipei'
+        # true needs a public DNS name and port 80 reachable from the internet; otherwise put
+        # <host>.crt and <host>.key into $$GITLAB_HOME/config/ssl and keep false
+        letsencrypt['enable'] = ${GITLAB_LETSENCRYPT:-false}
+        # `gitlab-backup create` keeps this many seconds of backups (7 days)
+        gitlab_rails['backup_keep_time'] = 604800
+        # --- small server (8 GB): delete on 16 GB ---
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 10
+        prometheus_monitoring['enable'] = false
+        # --- end small server ---
+    logging:
+      driver: json-file
+      options: {max-size: 50m, max-file: "5"}

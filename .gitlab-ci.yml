@@ -1,16 +1,19 @@
-# GitLab mirror of .github/workflows/ci.yml: same stages, same `bin/ditx` calls.
+# GitLab version of .github/workflows/: same checks, same `bin/ditx` calls.
+# Setting up the server, the runner and the project settings: docs/tutorials/advanced/16-gitlab.md
 #
 # Runner: a shell executor on a lab machine/VM with docker, docker buildx,
 # python3 and git (tag: ditx). Why not docker-in-docker: ditx bind-mounts the
 # workspace into the dev container at the *same path*; with dind the bind mount
 # would resolve inside the dind daemon, where the checkout does not exist.
-# (A docker executor also works if it mounts /var/run/docker.sock and uses a
-# builds_dir that is the same path on the host and in the job container.)
+# `concurrent = 1` in its config.toml: two integration tests on one machine would hear
+# each other's ROS topics.
 # One-time on the runner host, for arm64 images:
 #   docker run --privileged --rm tonistiigi/binfmt --install arm64
-#   docker buildx create --name ditx --driver docker-container --use
 #
 # Registry: images go to $CI_REGISTRY_IMAGE/eurobot-*  (GitLab container registry).
+
+include:
+  - local: .gitlab/ci/common.yml
 
 workflow:
   rules:
@@ -19,7 +22,7 @@ workflow:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
     - if: $CI_PIPELINE_SOURCE == "web"
 
-stages: [check, test, image]
+stages: [check, test, image, release]
 
 variables:
   REGISTRY: $CI_REGISTRY_IMAGE
@@ -34,39 +37,35 @@ variables:
 default:
   tags: [ditx]
   before_script:
-    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-    - docker buildx inspect ditx >/dev/null 2>&1 || docker buildx create --name ditx --driver docker-container
-    - docker buildx use ditx
-    # private domain repos: masked CI variable DIT_SYNC_TOKEN (read access). The domains are
-    # listed with github.com URLs in ditx.repos; a GitLab mirror needs DIT_REPOS_FILE instead.
-    - |
-      if [ -n "${DIT_SYNC_TOKEN:-}" ]; then
-        git config --global url."https://x-access-token:${DIT_SYNC_TOKEN}@github.com/".insteadOf https://github.com/
-        git config --global url."https://oauth2:${DIT_SYNC_TOKEN}@${CI_SERVER_HOST}/".insteadOf "https://${CI_SERVER_HOST}/"
-      fi
+    - !reference [.ditx-login, before_script]
     - bin/ditx sync
 
 .dev-image: &dev-image
   - bin/ditx image --target dev --tag "ci-$CI_PIPELINE_ID-$ROS_DISTRO"
 
-mr-title:
-  stage: check
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  before_script: []
-  script:
-    - |
-      re='^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9_/-]+\))?!?: .{3,}$'
-      if ! printf '%s' "$CI_MERGE_REQUEST_TITLE" | grep -Eq "$re"; then
-        echo "MR title must look like 'feat(localization): fuse camera pose' (got: $CI_MERGE_REQUEST_TITLE)"
-        exit 1
-      fi
+# A docs-only change into develop cannot break a build (ci.yml has the same rule)
+.skip-docs-only: &skip-docs-only
+  - |
+    if [ "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-$CI_COMMIT_BRANCH}" = develop ] &&
+       .github/scripts/docs-only.sh "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-$CI_COMMIT_BEFORE_SHA}" "$CI_COMMIT_SHA"; then
+      echo "docs-only change: skipped"
+      exit 0
+    fi
 
 lint:
   stage: check
   script:
     - *dev-image
     - bin/ditx ci lint
+
+docs:
+  stage: check
+  before_script: []
+  script:
+    - docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/docs squidfunk/mkdocs-material:9.8.1 build --strict
+  artifacts:
+    expire_in: 1 week
+    paths: [site/]
 
 build-test:
   stage: test
@@ -80,6 +79,7 @@ build-test:
       allow_failure: true
     - when: on_success
   script:
+    - *skip-docs-only
     - *dev-image
     - bin/ditx ci build
     - bin/ditx ci test
@@ -89,7 +89,7 @@ build-test:
     when: always
     expire_in: 1 week
     paths:
-      - build/*/integration/*.log
+      - build/*/integration/**/*.log
     reports:
       junit: build/*/*/build/*/test_results/**/*.xml
 
@@ -104,10 +104,35 @@ images:
     # develop → :develop, main → :stable, vX.Y.Z → :vX.Y.Z (+ sha-xxxxxxx)
     - bin/ditx ci image
 
+# The manual, on GitLab Pages
+pages:
+  stage: release
+  needs: [docs]
+  before_script: []
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+  script:
+    - rm -rf public && mv site public
+  artifacts:
+    expire_in: 1 week
+    paths: [public]
+
+# Tag vX.Y.Z on main → release whose notes are that version's CHANGELOG section
+release:
+  stage: release
+  before_script: []
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+  script:
+    - .github/scripts/release-notes.sh "$CI_COMMIT_TAG" > notes.md
+    - curl --fail --silent --show-error --header "JOB-TOKEN:$CI_JOB_TOKEN"
+        --data-urlencode "name=$CI_COMMIT_TAG" --data-urlencode "tag_name=$CI_COMMIT_TAG"
+        --data-urlencode "description@notes.md" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases"
+
 cleanup:
   stage: .post
   when: always
   before_script: []
   script:
     # the per-distro dev images of this pipeline (on this runner; other runners prune their own)
-    - for d in humble jazzy; do docker image rm "$CI_REGISTRY_IMAGE"/eurobot-{dev,cross}:"ci-$CI_PIPELINE_ID-$d" 2>/dev/null || true; done
+    - for d in humble jazzy; do for i in dev cross; do docker image rm "$CI_REGISTRY_IMAGE/eurobot-$i:ci-$CI_PIPELINE_ID-$d" 2>/dev/null || true; done; done

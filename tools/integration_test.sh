@@ -1,11 +1,12 @@
 #!/bin/bash
 # System test, run inside the dev container by `ditx test --integration` (and CI):
-# start every domain's bringup together, exactly like the robot does, then check
-#   1. the startup handshake completes (every domain reports ready to main)
+# start the bringup of every domain of one system together, exactly like the robot does
+# (a system = the domains that share a ROS graph, contract.yaml `systems`), then check
+#   1. every domain sends heartbeats and, where main runs, the startup handshake completes
 #   2. the live ROS graph matches contract.yaml (names, types, a publisher each)
-# usage: integration_test.sh OUT_DIR DOMAIN[,DOMAIN...] INSTALL_DIR...
+# usage: integration_test.sh OUT_DIR SYSTEM DOMAIN[,DOMAIN...] INSTALL_DIR...
 set -o pipefail   # no -u: ROS setup.bash files read unset variables
-out="$1"; domains="$2"; shift 2
+out="$1"; system="$2"; domains="$3"; shift 3
 mkdir -p "$out"
 for install in "$@"; do
   # shellcheck disable=SC1091
@@ -36,7 +37,7 @@ done
 
 rc=0
 python3 "$(dirname "$0")/integration_check.py" --domains "$domains" --timeout 45 || rc=1
-ros2 run eurobot_common contract_check --wait 3 --require all || rc=1
+ros2 run eurobot_common contract_check --wait 3 --require all --system "$system" || rc=1
 if (( rc )); then
   for d in "${list[@]}"; do echo "──── tail $d.log"; tail -n 20 "$out/$d.log"; done
 fi

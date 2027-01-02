@@ -12,7 +12,7 @@ flowchart LR
     ci("<b>CI/CD</b><br/><small>.github · .gitlab-ci.yml</small>")
     repos("<b>ditx.repos</b><br/><small>config/robots.ini</small>")
   end
-  domains("<b>domains/</b><br/><small>one repo + one container per team</small><br/><br/>Eurobot-Main<br/>Eurobot-Navigation<br/>Eurobot-Localization<br/>Eurobot-Vision")
+  domains("<b>domains/</b><br/><small>one repo + one container per team</small><br/><br/>Eurobot-Main<br/>Eurobot-Navigation<br/>Eurobot-Localization<br/>Eurobot-Vision<br/>Eurobot-SIMA")
   repos -- "ditx sync" --> domains
   base -. "the only shared<br/>dependency" .-> domains
 ```
@@ -21,6 +21,7 @@ flowchart LR
 |---|---|---|
 | **Shell** | this repo | Tooling, CI, images, interfaces, which domains exist. Changes here affect everyone, so they need a lead's review (CODEOWNERS). |
 | **Domain** | `eurobot-<domain>` repo → `domains/<domain>` | One team, one container on the robot, one colcon workspace. Packages are named `<domain>_*`. |
+| **System** | `systems:` in `contract.yaml` | The domains that share one ROS graph: the big robot (`main`, `navigation`, `localization`, `vision`) and a SIMA (`sima`). Package names must be unique within a system ([ADR 0002](adr/0002-systems.md)). |
 | **Module** | a ROS package inside a domain | Anything the team wants. Each one reports to the startup handshake. |
 | **Contract** | `base/eurobot_common/contract.yaml` | Every topic and service that crosses a domain boundary, with its type and QoS. Code uses generated constants; it never spells the name. |
 

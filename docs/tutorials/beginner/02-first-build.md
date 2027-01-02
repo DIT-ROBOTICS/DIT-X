@@ -9,7 +9,7 @@
 DIT-X 由「shell repo」與「domain repo」組成：
 
 - **shell repo**：即 `DIT-X`，包含 `ditx` 工具、CI、Docker image，以及各小組共用的介面定義（`base/`）
-- **domain repo**：每個小組各有一個 repo（`Eurobot-Main`、`Eurobot-Navigation`、`Eurobot-Localization`、`Eurobot-Vision`），列於 `ditx.repos`，`ditx sync` 會將它們放到 `domains/<組名>/`
+- **domain repo**：每個小組各有一個 repo（`Eurobot-Main`、`Eurobot-Navigation`、`Eurobot-Localization`、`Eurobot-Vision`、`Eurobot-SIMA`），列於 `ditx.repos`，`ditx sync` 會將它們放到 `domains/<組名>/`
 
 建置在 **dev container** 中進行，每個 domain 各自擁有一層 install（`build/<distro>-<arch>/<domain>/install`）。因此，某個小組的程式出錯時不會影響其他小組，重新建置時也只會編譯有變更的部分。
 

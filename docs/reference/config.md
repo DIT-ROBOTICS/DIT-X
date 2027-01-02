@@ -50,7 +50,7 @@ note = everything on this laptop, state under .sim-robot/
 | `host` | ✓ | 機器人的 hostname（DIT 機器人以你的 `DIT_ROBOT_USER` 登入），或 `user@host`、`~/.ssh/config` 中的 Host 別名；`local` 表示本機 |
 | `arch` | | `amd64`（預設）或 `arm64`；overlay 會以此架構建置 |
 | `domain_id` | ✓ | 此機器人上所有程式使用的 `ROS_DOMAIN_ID`，每台機器人必須不同 |
-| `profiles` | | 要執行 `docker/compose.yaml` 中的哪些 service：domain 名稱，以及 `firmware`（micro-ROS agent）、`monitoring`（netdata） |
+| `profiles` | | 要執行 `docker/compose.yaml` 中的哪些 service：domain 名稱，以及 `firmware`（大機器人底盤與機構兩塊板子的 micro-ROS agent）、`firmware-sima`（SIMA 的 micro-ROS agent）、`monitoring`（netdata） |
 | `tag` | | image tag：`stable`（main）、`develop`、`vX.Y.Z`，或 `local`（由 `ditx image` 建置） |
 | `discovery` | | `subnet`（預設）或 `localhost`：DDS 只在本機探索，因此 sim 不會與實驗室中的實體機器人互通 |
 | `note` | | 顯示用的備註 |
@@ -80,7 +80,7 @@ REGISTRY=ghcr.io/dit-robotics
 DIT_DEV_TAG=develop
 # robot used when -r is not given
 DIT_ROBOT=sim
-# your login on DIT-Scripts robots: your team's account (main, navigation, localization, vision)
+# your login on DIT-Scripts robots: your team's account (main, navigation, localization, vision, sima)
 DIT_ROBOT_USER=main
 ```
 
@@ -93,7 +93,9 @@ DIT_ROBOT_USER=main
 | `DIT_DEV_TAG` | `develop` | dev 與 cross image 的 tag：`develop` 使用 CI 發佈到 GHCR 的 image（自動 pull）；`local` 使用在本機以 `ditx image` 建置的 image，修改 Dockerfile 或相依套件時使用 |
 | `DIT_DEV_IMAGE` | | 直接指定完整的 dev image 名稱（覆寫上述兩項） |
 | `DIT_ROBOT` | `sim` | 未指定 `-r` 時使用的機器人 |
-| `DIT_ROBOT_USER` | `main` | 你在機器人上的帳號，也就是你的小組（`main`、`navigation`、`localization`、`vision`）；`robots.ini` 中沒寫帳號的 DIT 機器人都用它登入 |
+| `DIT_ROBOT_USER` | `main` | 你在機器人上的帳號，也就是你的小組（`main`、`navigation`、`localization`、`vision`、`sima`）；`robots.ini` 中沒寫帳號的 DIT 機器人都用它登入 |
+| `DIT_TEAM` | | 本場比賽的顏色：`blue` 或 `yellow`，傳給 main、localization、vision 與 sima 的 launch。每場以環境變數指定：`DIT_TEAM=blue ditx up -r white`；留空則使用各 domain 設定檔中的預設值（都是黃方）。main 只用它決定預設方案的顏色，網頁送出的方案優先 |
+| `DIT_GIT_BASE` | | 從另一個 Git 伺服器取得 domain repo，取代 `ditx.repos` 中的 `https://github.com/DIT-ROBOTICS`（[GitLab 替代方案](../tutorials/advanced/16-gitlab.md)） |
 | `DIT_REPOS_FILE` | `ditx.repos` | 改用另一份 repos 檔案 |
 
 以下設定只能透過環境變數指定：
@@ -112,7 +114,11 @@ DIT_ROBOT_USER=main
 ```yaml
 version: 1
 
-domains: [main, navigation, localization, vision]
+domains: [main, navigation, localization, vision, sima]
+
+systems:
+  robot: [main, navigation, localization, vision]
+  sima: [sima]
 
 qos:
   sensor:  {reliability: best_effort, durability: volatile,        history: keep_last, depth: 1}
@@ -134,6 +140,7 @@ topics:
 | 欄位 | 說明 |
 |---|---|
 | `domains` | 系統可識別的 domain；啟動交握會拒絕不在此清單中的 domain |
+| `systems` | 共用同一個 ROS graph 的 domain 分組。整合測試會逐一啟動每個 system；package 名稱在同一個 system 內不可重複（[ADR 0002](../adr/0002-systems.md)） |
 | `qos` | 四種 QoS profile；每個 topic 必須從中選用一種，請勿自行定義 |
 | `topics.<KEY>` | KEY 會成為程式中的常數：`contract.LOCALIZATION_POSE` / `eurobot_common::contract::LOCALIZATION_POSE` |
 | `name` | 格式為 `/robot/<區域>/<東西>`，使用 snake_case；區域為擁有該 topic 的 domain，或 `startup` / `system` |
@@ -141,6 +148,11 @@ topics:
 | `publisher` | 負責發布的 domain；`"*"` 表示每個 domain |
 | `subscribers` | 訂閱的 domain；`["*"]` 表示全部 |
 | `rate_hz` | 預期頻率（僅供文件使用） |
+| `external` | 由 DIT-X 以外的程式提供或使用（網頁、上游 package），名稱可不符合 `/robot/...` 格式 |
+| `firmware` | 由 STM32 韌體發布或訂閱 |
+| `hardware` | 只有接上硬體才會出現，整合測試不檢查 |
+| `lazy` | 特定時機才建立或發布，live 檢查不要求它存在 |
+| `alt_types` | 過渡期間容許的其他型別（例如黑白兩台韌體不同） |
 | `doc` | 一句話的說明，會顯示於 [Interface contract](../contract.md) |
 
 僅在單一 domain 內部使用的 topic **請勿**加入此檔案。修改此檔案會改變 base 的指紋（fingerprint），請參閱 [11](../tutorials/advanced/11-interfaces.md)。

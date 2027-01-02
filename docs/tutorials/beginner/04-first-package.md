@@ -130,17 +130,12 @@ def main():
 
 ### 5. 加入 bringup
 
-在 `domains/vision/src/vision_bringup/launch/bringup.launch.py` 的 `nodes()` 中加入一個 Node：
+在 `domains/vision/src/vision_bringup/launch/bringup.launch.py` 的 `nodes()` 中，於最後一行 `return actions` 之前加入：
 
 ```python
-        Node(
-            package='vision_hello',
-            executable='hello_node',
-            name='hello',
-            parameters=params,
-            output='screen',
-            emulate_tty=True,
-        ),
+    actions.append(
+        node('vision_hello', 'hello_node', 'hello', node_params(share, robot, 'hello'))
+    )
 ```
 
 在 `domains/vision/src/vision_bringup/package.xml` 中加入：

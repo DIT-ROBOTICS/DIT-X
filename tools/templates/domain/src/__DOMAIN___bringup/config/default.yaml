@@ -1,0 +1,4 @@
+# Node name -> parameters, for every robot.
+__NODE__:
+  ros__parameters:
+    rate_hz: 10.0

@@ -12,7 +12,7 @@ flowchart TB
     base("<b>base/</b> 共用介面<br/><small>eurobot_interfaces · contract.yaml</small>")
     ci("<b>CI/CD</b><br/><small>Docker image</small>")
   end
-  domains("<b>domains/ domain repo</b><br/><small>Eurobot-Main · Eurobot-Navigation<br/>Eurobot-Localization · Eurobot-Vision</small>")
+  domains("<b>domains/ domain repo</b><br/><small>Eurobot-Main · Eurobot-Navigation<br/>Eurobot-Localization · Eurobot-Vision<br/>Eurobot-SIMA</small>")
   ditx -- "ditx sync" --> domains
   base -. "唯一的共用依賴" .-> domains
 ```

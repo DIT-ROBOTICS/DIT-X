@@ -12,7 +12,7 @@ set(CMAKE_SYSROOT "${_sysroot}")
 set(CMAKE_FIND_ROOT_PATH "${_sysroot}")
 # tools (python, rosidl generators) run on this machine; libraries and headers come
 # from the sysroot; CMake packages from the sysroot first, then from the workspace
-# (its arm64 installs under build/ live outside the sysroot)
+# (its arm64 installs under build/ live outside the sysroot), see the end of this file
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
@@ -42,3 +42,19 @@ endforeach()
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${_link}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${_link}")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "${_link}")
+
+# A package of the workspace wins over the same one in the sysroot, as in a native build: a
+# vendored nav2_msgs over the apt one, a local build of base/ over the one in the image.
+foreach(_p IN LISTS _prefixes)
+  if(_p STREQUAL "" OR IS_DIRECTORY "${_sysroot}${_p}/share" OR _p MATCHES "^${_sysroot}/")
+    continue()
+  endif()
+  file(GLOB _configs "${_p}/share/*/cmake/*Config.cmake")
+  foreach(_config IN LISTS _configs)
+    get_filename_component(_name "${_config}" NAME)
+    string(REGEX REPLACE "Config\\.cmake$" "" _name "${_name}")
+    if(NOT DEFINED ${_name}_DIR)
+      get_filename_component(${_name}_DIR "${_config}" DIRECTORY)
+    endif()
+  endforeach()
+endforeach()

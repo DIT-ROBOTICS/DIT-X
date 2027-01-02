@@ -25,7 +25,13 @@ for _k in [k for k in os.environ if k.startswith('DIT_') or k in ('ROS_DISTRO', 
 from ditx import cli, commands  # noqa: E402
 from ditx.complete import complete  # noqa: E402
 from ditx.tui import Model, opt_label, toggle_all  # noqa: E402
-from ditx.workspace import Workspace, auto_jobs, find_root, parse_repos  # noqa: E402
+from ditx.workspace import (  # noqa: E402
+    Workspace,
+    auto_jobs,
+    find_root,
+    parse_repos,
+    parse_systems,
+)
 
 
 def make_ws(domains=('main', 'localization')):
@@ -67,12 +73,11 @@ class WorkspaceTest(unittest.TestCase):
         repos = parse_repos(os.path.join(ROOT, 'ditx.repos'))
         self.assertEqual(
             sorted(repos),
-            ['domains/localization', 'domains/main', 'domains/navigation', 'domains/vision'],
+            [f'domains/{d}' for d in ('localization', 'main', 'navigation', 'sima', 'vision')],
         )
         for spec in repos.values():
             self.assertTrue(spec['url'].endswith('.git'))
             self.assertTrue(spec['version'])
-        self.assertEqual(repos['domains/navigation']['version'], 'develop')
 
     def test_domains_and_packages(self):
         self.assertEqual(self.ws.domains(), ['main', 'localization'])
@@ -105,6 +110,71 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(ws.distro, 'jazzy')
         with mock.patch.dict(os.environ, {'ROS_DISTRO': 'humble'}):
             self.assertEqual(ws.distro, 'humble')
+
+
+class SystemsTest(unittest.TestCase):
+    """systems of contract.yaml: the domains that share one ROS graph."""
+
+    def setUp(self):
+        self.ws = make_ws(('main', 'localization', 'sima'))
+
+    def tearDown(self):
+        shutil.rmtree(self.ws.root)
+
+    def write(self, text):
+        d = os.path.join(self.ws.root, 'base', 'eurobot_common')
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, 'contract.yaml'), 'w') as f:
+            f.write(text)
+
+    def test_every_domain_of_the_template_is_in_a_system(self):
+        contract = os.path.join(ROOT, 'base', 'eurobot_common', 'contract.yaml')
+        members = [d for ds in parse_systems(contract).values() for d in ds]
+        repos = parse_repos(os.path.join(ROOT, 'ditx.repos'))
+        self.assertEqual(sorted(members), sorted(p.split('/')[1] for p in repos))
+
+    def test_only_domains_of_the_repos_file(self):
+        self.write(
+            'domains: [main, localization, sima]\nsystems:\n'
+            '  # comment\n  robot: [main, vision, localization]\n  sima: [sima]\nqos:\n  a: [b]\n'
+        )
+        self.assertEqual(self.ws.systems(), {'robot': ['main', 'localization'], 'sima': ['sima']})
+
+    def test_without_systems_everything_runs_together(self):
+        self.assertEqual(self.ws.systems(), {'default': ['main', 'localization', 'sima']})
+
+    def test_local_robots_have_their_own_state_and_project(self):
+        robots = self.ws.robots()
+        sim, sima = (cli.Target(self.ws, robots[n], None) for n in ('sim', 'sima-sim'))
+        self.assertTrue(sima.home.startswith(sim.home + os.sep))
+        self.assertEqual((sim.project, sima.project), ('eurobot-sim', 'eurobot-sim-sima-sim'))
+        self.assertEqual(cli.Target(self.ws, robots['white'], None).project, 'eurobot')
+
+
+class CloneUrlTest(unittest.TestCase):
+    URL = 'https://github.com/DIT-ROBOTICS/Eurobot-Template-Main.git'
+
+    def setUp(self):
+        self.ws = make_ws()
+
+    def tearDown(self):
+        shutil.rmtree(self.ws.root)
+
+    def test_default_is_the_manifest_url(self):
+        self.assertEqual(cli.clone_url(self.ws, self.URL), self.URL)
+
+    def test_git_base_replaces_the_organization(self):
+        self.ws.env['DIT_GIT_BASE'] = 'https://gitlab.lan/dit-robotics/'
+        want = 'https://gitlab.lan/dit-robotics/Eurobot-Template-Main.git'
+        self.assertEqual(cli.clone_url(self.ws, self.URL), want)
+        other = 'https://github.com/ros2/demos.git'
+        self.assertEqual(cli.clone_url(self.ws, other), other)
+
+    def test_ssh_shell_clones_domains_over_ssh(self):
+        self.ws.env['DIT_GIT_BASE'] = 'https://gitlab.lan/dit-robotics'
+        self.ws.git = lambda *_: 'git@gitlab.lan:dit-robotics/DIT-X.git'
+        want = 'git@gitlab.lan:dit-robotics/Eurobot-Template-Main.git'
+        self.assertEqual(cli.clone_url(self.ws, self.URL), want)
 
 
 class CommandTableTest(unittest.TestCase):
@@ -381,6 +451,46 @@ class BoundaryTest(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 1)
             self.assertIn('depends on localization_core', r.stdout)
+        finally:
+            shutil.rmtree(ws.root)
+
+    def check(self, ws, *domains):
+        script = os.path.join(ROOT, 'tools', 'check_boundaries.py')
+        return subprocess.run(
+            [sys.executable, script, ws.root, *domains], capture_output=True, text=True
+        )
+
+    def add_package(self, ws, *path):
+        d = os.path.join(ws.root, *path)
+        os.makedirs(d)
+        with open(os.path.join(d, 'package.xml'), 'w') as f:
+            f.write(f'<package><name>{path[-1]}</name></package>')
+
+    def test_same_vendored_package_only_in_another_system(self):
+        ws = make_ws(('main', 'localization', 'sima'))
+        try:
+            d = os.path.join(ws.root, 'base', 'eurobot_common')
+            os.makedirs(d)
+            with open(os.path.join(d, 'contract.yaml'), 'w') as f:
+                f.write('systems:\n  robot: [main, localization]\n  sima: [sima]\n')
+            self.add_package(ws, 'domains', 'main', 'src', 'third_party', 'nav2_core')
+            self.add_package(ws, 'domains', 'sima', 'src', 'third_party', 'nav2_core')
+            r = self.check(ws, 'main', 'localization', 'sima')
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.add_package(ws, 'domains', 'localization', 'src', 'third_party', 'nav2_core')
+            r = self.check(ws, 'main', 'localization', 'sima')
+            self.assertIn('nav2_core exists in both domains main and localization', r.stdout)
+        finally:
+            shutil.rmtree(ws.root)
+
+    def test_a_domain_does_not_vendor_a_base_package(self):
+        ws = make_ws()
+        try:
+            self.add_package(ws, 'base', 'docking_msgs')
+            self.add_package(ws, 'domains', 'main', 'src', 'third_party', 'docking_msgs')
+            r = self.check(ws, 'main', 'localization')
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('docking_msgs is already in base/', r.stdout)
         finally:
             shutil.rmtree(ws.root)
 

@@ -5,8 +5,8 @@ Fails (exit 1) when a /robot/* topic (or a registered firmware/external topic) i
 with a type that differs from the contract, or when a /robot/* topic exists that is
 not registered at all. The hidden topics of a registered action count as registered.
 `--require` additionally fails for registered topics nobody publishes: `all` = every
-topic that does not need the robot hardware (what the sim integration test can
-expect), `everything` = every registered topic.
+topic that needs neither the robot hardware nor a running match (what the sim
+integration test can expect), `everything` = every registered topic.
 
 Run on a robot (inside any domain container):  ros2 run eurobot_common contract_check
 """
@@ -25,21 +25,22 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--wait', type=float, default=3.0, help='seconds of discovery before checking')
     ap.add_argument('--require', nargs='*', default=[], metavar='TOPIC',
-                    help='topics that must have a publisher, or "all" (except hardware: true) '
+                    help='topics that must have a publisher, or "all" (except hardware / lazy) '
                          'or "everything"')
     ap.add_argument('--domains', default='', metavar='D1,D2',
                     help='check only what these domains own: topics they publish (and "*") '
                          'and unregistered topics in their areas (/robot/<area>/, owners from '
                          'contract.yaml, plus /robot/<domain>/); default: everything')
+    ap.add_argument('--system', default='', metavar='NAME',
+                    help='with --require all|everything: require only what the domains of this '
+                         'system publish (contract.yaml systems); unregistered topics are still '
+                         'reported from everyone')
     ap.add_argument('--ignore', default='', metavar='P1,P2',
                     help='unregistered topics to leave alone (fnmatch patterns): the topics of '
                          'systems outside DIT-X on this robot, e.g. a web dashboard')
     a = ap.parse_args()
     domains = {d for d in a.domains.split(',') if d}
     ignore = [p for p in a.ignore.split(',') if p]
-
-    def owned(t):
-        return not domains or t.get('publisher') == '*' or t.get('publisher') in domains
 
     def area(name):
         # /robot/<area>/<thing> -> <area>; None for top-level names (firmware/external)
@@ -49,15 +50,25 @@ def main():
     path = os.path.join(get_package_share_directory('eurobot_common'), 'contract.yaml')
     with open(path, encoding='utf-8') as f:
         c = yaml.safe_load(f)
-    registered = {t['name']: t['type'] for t in c['topics'].values()}
+    if a.system and a.system not in c['systems']:
+        ap.error(f'unknown system {a.system!r}, contract.yaml has: {", ".join(c["systems"])}')
+    publishers = domains or set(c['systems'].get(a.system, []))
+
+    def owned(t):
+        return not publishers or t.get('publisher') == '*' or t.get('publisher') in publishers
+
+    registered = {t['name']: [t['type'], *t.get('alt_types', [])] for t in c['topics'].values()}
     for act in (c.get('actions') or {}).values():
         # an action is a set of hidden topics (+ services, not checked here)
         pkg, _, name = act['type'].split('/')
-        registered[act['name'] + '/_action/feedback'] = f'{pkg}/action/{name}_FeedbackMessage'
-        registered[act['name'] + '/_action/status'] = 'action_msgs/msg/GoalStatusArray'
+        registered[act['name'] + '/_action/feedback'] = [f'{pkg}/action/{name}_FeedbackMessage']
+        registered[act['name'] + '/_action/status'] = ['action_msgs/msg/GoalStatusArray']
     fixed_names = {
         t['name'] for t in c['topics'].values() if t.get('firmware') or t.get('external')
     }
+    for act in (c.get('actions') or {}).values():
+        if act.get('external'):
+            fixed_names |= {n for n in registered if n.startswith(act['name'] + '/_action/')}
 
     rclpy.init()
     node = rclpy.create_node('contract_check')
@@ -86,12 +97,17 @@ def main():
             continue  # declared foreign on this robot (robots.ini foreign_topics)
         if name not in registered:
             problems.append(f'unregistered topic {name} {types}')
-        elif types != [registered[name]]:
-            problems.append(f'type mismatch on {name}: live {types}, contract {registered[name]}')
+        elif len(types) != 1 or types[0] not in registered[name]:
+            want = ' or '.join(registered[name])
+            problems.append(f'type mismatch on {name}: live {types}, contract {want}')
     if a.require == ['everything']:
         required = [t['name'] for t in c['topics'].values() if owned(t)]
     elif a.require == ['all']:
-        required = [t['name'] for t in c['topics'].values() if owned(t) and not t.get('hardware')]
+        required = [
+            t['name']
+            for t in c['topics'].values()
+            if owned(t) and not t.get('hardware') and not t.get('lazy')
+        ]
     else:
         required = a.require
     for name in required:
