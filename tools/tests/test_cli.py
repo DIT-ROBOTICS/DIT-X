@@ -47,7 +47,11 @@ def make_ws(domains=('main', 'localization')):
             os.makedirs(os.path.join(p, 'launch'))
             with open(os.path.join(p, 'package.xml'), 'w') as f:
                 f.write(f'<package><name>{pkg}</name></package>')
-    return Workspace(root)
+    ws = Workspace(root)
+    for name, robot in ws.robots().items():
+        if not robot.is_local:  # a robot registered on this laptop is not part of the repo
+            ws.remove_robot(name)
+    return ws
 
 
 class CliTestCase(unittest.TestCase):
@@ -94,7 +98,7 @@ class HelpTest(CliTestCase):
         self.assertEqual(rc, 0)
         self.assertIn('usage: ditx build', out)
         self.assertIn('Examples:', out)
-        self.assertIn('-d DOMAIN...', out)
+        self.assertIn('--domain DOMAIN...', out)  # Python 3.13+ no longer repeats it after -d
         self.assertEqual(self.run_cli('build', '--help')[1], out)
 
     def test_version(self):
@@ -488,6 +492,92 @@ class CloneUrlTest(unittest.TestCase):
     def test_https_shell_and_ci_keep_the_manifest_url(self):
         for origin in ('https://github.com/DIT-ROBOTICS/DIT-X', ''):
             self.assertEqual(cli.clone_url(self.ws_with_origin(origin), self.URL), self.URL)
+
+
+class ImageTest(CliTestCase):
+    """Runtime images belong to the private domain repos; base, dev and cross to this public one."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.ws.root, 'base'))
+        patch = mock.patch.object(Workspace, 'base_fingerprint', return_value='f00d')
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def bake(self, *argv):
+        """[(bake target, its environment)] of a `ditx image` run."""
+        calls = []
+
+        def run(cmd, args=None, env=None, **_):
+            calls.append((cmd[-1], env))
+            return mock.Mock(returncode=0, stdout='')
+
+        with mock.patch.object(cli, 'run', side_effect=run):
+            rc, _, err = self.run_cli('image', *argv)
+        return rc, calls, err
+
+    def install(self, arch='amd64', fingerprint='f00d'):
+        bdir = self.ws.build_dir(arch, 'main')
+        os.makedirs(os.path.join(bdir, 'install'))
+        for path, text in (('install/setup.bash', arch), ('BASE_FINGERPRINT', fingerprint)):
+            with open(os.path.join(bdir, path), 'w') as f:
+                f.write(text)
+
+    def test_dev_image_needs_no_domain(self):
+        shutil.rmtree(os.path.join(self.ws.root, 'domains'))
+        rc, calls, err = self.bake('--target', 'dev')
+        self.assertEqual((rc, [t for t, _ in calls]), (0, ['dev']), err)
+        rc, calls, err = self.bake()  # what the CI of this repo publishes
+        self.assertEqual((rc, [t for t, _ in calls]), (0, ['base', 'dev', 'cross']), err)
+
+    def test_runtime_image_names_its_own_repo(self):
+        rc, calls, err = self.bake('--target', 'runtime', '-d', 'main')
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([t for t, _ in calls], ['runtime-main'])
+        self.assertEqual(calls[0][1]['SOURCE'], 'https://example.com/main')
+        self.assertNotIn('PREBUILT', calls[0][1])
+
+    def test_prebuilt_takes_what_was_built(self):
+        self.install()
+        rc, calls, err = self.bake('--target', 'runtime', '-d', 'main', '--prebuilt')
+        self.assertEqual(rc, 0, err)
+        with open(os.path.join(calls[0][1]['PREBUILT'], 'amd64', 'setup.bash')) as f:
+            self.assertEqual(f.read(), 'amd64')
+
+    def test_prebuilt_refuses_missing_or_stale_builds(self):
+        rc, _, err = self.bake('--target', 'runtime', '-d', 'main', '--prebuilt')
+        self.assertEqual(rc, 1)
+        self.assertIn('not built for amd64', err)
+        self.install(fingerprint='0ld')
+        rc, _, err = self.bake('--target', 'runtime', '-d', 'main', '--prebuilt')
+        self.assertEqual(rc, 1)
+        self.assertIn('built against base 0ld', err)
+
+    def test_prebuilt_is_only_for_runtime_images(self):
+        rc, _, err = self.bake('--prebuilt')
+        self.assertEqual(rc, 1)
+        self.assertIn('--target runtime', err)
+
+    def test_private_image_without_login_says_how(self):
+        with (
+            mock.patch.object(cli, 'image_arch', return_value=''),
+            mock.patch.object(cli, 'run', return_value=mock.Mock(returncode=1)),
+            self.assertRaises(cli.Fail) as caught,
+        ):
+            cli.pull_image('ghcr.io/x/eurobot-main:develop', 'amd64', refresh=False)
+        self.assertIn('docker login ghcr.io', str(caught.exception))
+
+    def test_local_copy_is_used_when_the_registry_has_none(self):
+        err = io.StringIO()
+        with (
+            mock.patch.object(cli, 'native_arch', return_value='amd64'),
+            mock.patch.object(cli, 'image_arch', return_value='amd64'),
+            mock.patch.object(cli, 'run', return_value=mock.Mock(returncode=1)),
+            contextlib.redirect_stderr(err),
+        ):
+            ref = cli.pull_image('ghcr.io/x/eurobot-main:demo-2026', 'amd64', refresh=True)
+        self.assertEqual(ref, 'ghcr.io/x/eurobot-main:demo-2026')
+        self.assertIn('using the copy', err.getvalue())
 
 
 if __name__ == '__main__':

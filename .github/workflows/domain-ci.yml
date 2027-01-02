@@ -1,18 +1,17 @@
-# Reusable pipeline for domain repos (Eurobot-Main, Eurobot-Localization, ...).
-# A domain repo's whole CI is:
+# Pipeline of every domain repo (Eurobot-Template-Main, ...). It runs in that private repo, so its
+# logs, caches and images are private; this public repo only holds the recipe.
+# A domain repo's whole CI is tools/templates/domain/.github/workflows/ci.yml, which calls this.
 #
-#   # .github/workflows/ci.yml in a domain repo, e.g. Eurobot-Localization
-#   on: {pull_request: {}, push: {branches: [develop, main]}}
-#   jobs:
-#     ci:
-#       uses: DIT-ROBOTICS/DIT-X/.github/workflows/domain-ci.yml@develop
-#       with: {domain: localization}
-#       secrets: inherit
+#   1. lint, build and unit test this domain inside the shell workspace
+#   2. put exactly that build in its runtime image, and start the whole system from images:
+#      this one, and the ones the other domain repos published
+#   3. on develop / main / vX.Y.Z: publish ghcr.io/dit-robotics/eurobot-<domain>
+#      (develop -> :develop, main -> :stable, vX.Y.Z -> :vX.Y.Z)
 #
-# It checks the domain out inside the shell workspace next to the other domains,
-# so the integration test proves this change still talks to everyone else.
-# The dev image is built here from the shell checkout (cached between runs), so a
-# new apt/rosdep dependency of this domain is picked up by the same PR.
+# No token to set up: GITHUB_TOKEN publishes the package of its own repo. Once per package
+# (Package settings > Manage Actions access): this repo as Admin, the other domain repos as Read.
+# Only this domain is compiled, and ccache is kept between runs: private repos have a monthly
+# budget of Actions minutes.
 name: domain-ci
 
 on:
@@ -22,17 +21,25 @@ on:
         description: Domain name as listed in ditx.repos (e.g. localization)
         required: true
         type: string
-      shell-ref:
-        description: Branch/tag of DIT-ROBOTICS/DIT-X to test against
+      platforms:
+        description: Architectures of the robots that run it, linux/amd64[,linux/arm64]
         required: false
         type: string
-        default: develop
-    secrets:
-      DIT_SYNC_TOKEN:
+        default: linux/amd64
+      shell-ref:
+        description: >-
+          Test against this branch of DIT-ROBOTICS/DIT-X instead of the one that matches
+          (main for main and releases, else develop). Such a run never publishes.
         required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
+
+concurrency:
+  group: domain-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_COLOR: '1'
@@ -54,46 +61,102 @@ jobs:
 
   ci:
     runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
     env:
+      REGISTRY: ghcr.io/dit-robotics
       DIT_DEV_IMAGE: ghcr.io/dit-robotics/eurobot-dev:ci
-      DIT_BAKE_CACHE: type=gha,scope=domain-dev
+      DIT_CROSS_IMAGE: ghcr.io/dit-robotics/eurobot-cross:ci
+      DIT_BAKE_CACHE: type=gha,scope=domain
+      DIT_PLATFORMS: ${{ inputs.platforms }}
       DOMAIN: ${{ inputs.domain }}
+      ARM64: ${{ contains(inputs.platforms, 'linux/arm64') }}
+      PUBLISH: >-
+        ${{ github.event_name != 'pull_request' && inputs.shell-ref == '' &&
+        (github.ref_name == 'develop' || github.ref_name == 'main' || github.ref_type == 'tag') }}
     steps:
-      - name: Checkout shell (DIT-ROBOTICS/DIT-X @ ${{ inputs.shell-ref }})
+      # Nav2 alone fills the disk of a private runner (14 GB free is all GitHub promises)
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+      - name: Checkout shell (DIT-ROBOTICS/DIT-X)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           repository: DIT-ROBOTICS/DIT-X
-          ref: ${{ inputs.shell-ref }}
-          token: ${{ secrets.DIT_SYNC_TOKEN || github.token }}
+          ref: >-
+            ${{ inputs.shell-ref || ((github.ref_name == 'main' || github.base_ref == 'main' ||
+            github.ref_type == 'tag') && 'main') || 'develop' }}
       - name: Checkout this domain into domains/${{ inputs.domain }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: domains/${{ inputs.domain }}
-      - name: Sync the other domains
-        env:
-          DIT_SYNC_TOKEN: ${{ secrets.DIT_SYNC_TOKEN }}
-        run: |
-          if [[ -n "$DIT_SYNC_TOKEN" ]]; then
-            git config --global url."https://x-access-token:${DIT_SYNC_TOKEN}@github.com/".insteadOf https://github.com/
-          fi
-          others=$(sed -n 's|^  domains/\([^:]*\):.*|\1|p' ditx.repos | grep -vx "$DOMAIN" || true)
-          # shellcheck disable=SC2086
-          [[ -z "$others" ]] || bin/ditx sync $others
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: env.ARM64 == 'true' && env.PUBLISH == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # buildx's type=gha cache needs the Actions runtime token, which only JS actions get
       - uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-
+      - name: Use it
+        run: |
+          mkdir -p "$RUNNER_TEMP/ccache"
+          echo "max_size = 1G" > "$RUNNER_TEMP/ccache/ccache.conf"
+          echo "DIT_CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+
+      # Built here, not pulled: a new dependency in this PR's package.xml has to be in it
       - run: bin/ditx image --target dev --tag ci
       - run: bin/ditx ci lint -d "$DOMAIN"
-      - run: bin/ditx ci build
-      - run: bin/ditx ci test
+      - run: bin/ditx ci build -d "$DOMAIN"
+      - run: bin/ditx ci test -d "$DOMAIN"
+      - name: arm64 (cross compiled)
+        if: env.ARM64 == 'true'
+        run: |
+          bin/ditx image --target cross --tag ci
+          bin/ditx ci cross -d "$DOMAIN"
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Runtime image
+        run: bin/ditx image --target runtime -d "$DOMAIN" --prebuilt --tag ci
+      - name: Whole system from images, like a robot
+        run: bin/ditx ci stack -d "$DOMAIN"
+      - name: Publish
+        if: env.PUBLISH == 'true'
+        run: bin/ditx ci image -d "$DOMAIN"
+      # develop, stable and vX.Y.Z stay; of the sha-* tags the 10 newest (as in ghcr-cleanup.yml)
+      - name: Delete old versions
+        if: env.PUBLISH == 'true'
+        continue-on-error: true
+        uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
+        with:
+          packages: eurobot-${{ inputs.domain }}
+          exclude-tags: develop,stable,v*
+          keep-n-tagged: 10
+          delete-untagged: true
+          validate: true
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results-${{ inputs.domain }}
-          path: |
-            build/**/test_results/**/*.xml
-            build/**/integration/**/*.log
+          retention-days: 7
+          path: build/**/test_results/**/*.xml
           if-no-files-found: ignore

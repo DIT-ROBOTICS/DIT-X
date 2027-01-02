@@ -1,9 +1,14 @@
 # Shell repo pipeline. Every job only calls `bin/ditx ...`, so running the same
-# command on your laptop reproduces CI exactly:
-#   ditx ci lint | ditx ci build | ditx ci test | ditx ci cross
-# The repos are public, so GHCR stores and serves their images for free: after the
-# checks pass on a push, `publish` pushes them (develop → :develop, main → :stable,
-# vX.Y.Z → :vX.Y.Z). `ditx image` still builds the same images locally.
+# command on your laptop reproduces CI exactly.
+#
+# This repo is public and the domain repos are private. Logs, artifacts, caches and images of
+# this pipeline can be read by anyone, so it never clones a domain: no DIT_SYNC_TOKEN here.
+#   here             tools, base/, and a generated domain in place of the real ones
+#                    (tools/ci/smoke.sh); publishes eurobot-base, -dev and -cross
+#   domain-ci.yml    runs in each private domain repo: its checks, the whole system from
+#                    runtime images, and its own image eurobot-<domain>
+# Before merging a change of base/ or contract.yaml, test the real domains against the branch:
+#   ditx ci build && ditx ci test      (laptop, every domain synced)
 name: ci
 
 on:
@@ -49,9 +54,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: python3 -m unittest discover -s tools/tests
       - uses: ./.github/actions/setup
-        with:
-          sync-token: ${{ secrets.DIT_SYNC_TOKEN }}
       - run: bin/ditx ci lint
 
   build-test:
@@ -90,12 +94,9 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
       - if: steps.scope.outputs.run == 'true'
         uses: ./.github/actions/setup
-        with:
-          sync-token: ${{ secrets.DIT_SYNC_TOKEN }}
-      - if: steps.scope.outputs.run == 'true'
-        run: bin/ditx ci build
-      - if: steps.scope.outputs.run == 'true'
-        run: bin/ditx ci test
+      - name: Generated domain (lint, build, test, image, robot)
+        if: steps.scope.outputs.run == 'true'
+        run: tools/ci/smoke.sh
       - name: Upload test results
         if: always() && steps.scope.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -103,17 +104,10 @@ jobs:
           name: test-results-${{ matrix.ros_distro }}
           path: |
             build/**/test_results/**/*.xml
-            build/**/integration/**/*.log
           if-no-files-found: ignore
 
-  # Jobs of their own, next to build-test: each compiles every domain again (two Nav2 forks), and
-  # one after the other they come close to the 6 h GitHub allows a job.
-  deploy-check:
+  arm64:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        check: [robot-stack, arm64]
     env:
       ROS_DISTRO: humble
       DIT_BAKE_CACHE: type=gha,scope=humble
@@ -135,33 +129,15 @@ jobs:
           echo "run=$run" >> "$GITHUB_OUTPUT"
       - if: steps.scope.outputs.run == 'true'
         uses: ./.github/actions/setup
-        with:
-          sync-token: ${{ secrets.DIT_SYNC_TOKEN }}
-      # The stack the way a robot runs it, which the sim and the integration test do not: the
-      # runtime images, subnet discovery (docker/cyclonedds.xml) and containers running as the
-      # runner's uid 1001, which has no passwd entry in the image (like DIT-Scripts accounts).
-      - name: Robot stack (subnet discovery, uid without a home)
-        if: steps.scope.outputs.run == 'true' && matrix.check == 'robot-stack'
-        run: |
-          bin/ditx image --target runtime --tag ci
-          bin/ditx robot add ci --host local --domain-id 77 --tag ci
-          trap 'bin/ditx down -r ci --yes' EXIT
-          bin/ditx up -r ci
-          for try in 1 2 3 4 5 6; do   # the domains need a few seconds to come up
-            bin/ditx contract live -r ci && exit 0
-            sleep 10
-          done
-          for d in main navigation localization vision; do bin/ditx logs -r ci -d "$d" | tail -20; done
-          exit 1
-      - name: arm64 (cross compiled, what arm64 robots get from ditx deploy)
-        if: steps.scope.outputs.run == 'true' && matrix.check == 'arm64'
+      - name: Cross compile the generated domain
+        if: steps.scope.outputs.run == 'true'
         run: |
           bin/ditx image --target cross --tag ci
-          bin/ditx ci cross
+          tools/ci/smoke.sh cross
 
   publish:
     if: github.event_name == 'push'
-    needs: [lint, build-test, deploy-check]
+    needs: [lint, build-test, arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -194,8 +170,7 @@ jobs:
       - if: steps.scope.outputs.publish == 'true'
         uses: ./.github/actions/setup
         with:
-          sync-token: ${{ secrets.DIT_SYNC_TOKEN }}
-          build-dev-image: none
+          build-dev-image: 'false'
       - if: steps.scope.outputs.publish == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

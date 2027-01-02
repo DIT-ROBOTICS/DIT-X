@@ -74,12 +74,19 @@ USER dit
 #################### manifests: only package.xml of domains ####################
 # Copying just the package.xml files keeps the dependency layers below cached
 # until someone actually changes a dependency.
+# A domain that is not checked out is represented by docker/manifests/<domain>/package.xml (its
+# external dependencies, tools/manifests.py): this repo is public and its CI publishes the dev and
+# cross images without ever seeing the private domain repos.
 FROM ros AS manifests
+COPY docker/manifests /tmp/declared
 COPY domains /tmp/domains
 RUN find /tmp/domains -name COLCON_IGNORE -printf '%h\0' | xargs -0r rm -rf \
  && find /tmp/domains -type f ! -name package.xml -delete \
  && find /tmp/domains -depth -type d -empty -delete \
- && mkdir -p /tmp/domains
+ && mkdir -p /tmp/domains \
+ && for d in /tmp/declared/*/; do \
+      [ -d "/tmp/domains/$(basename "$d")" ] || cp -r "$d" /tmp/domains/; \
+    done
 
 ############## dev: everything needed to build and test any domain ##############
 FROM toolchain AS dev
@@ -138,8 +145,17 @@ RUN export MAKEFLAGS=-j${JOBS} \
       --install-base /opt/eurobot/${DOMAIN}/install --merge-install --parallel-workers ${WORKERS} \
       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 
+# What goes into the runtime image, per architecture: /amd64, /arm64. `ditx image --prebuilt` (the
+# CI of the domain repos) replaces this stage by a build context with the install trees `ditx build`
+# made, so what was tested is what is published, and nothing is compiled twice or under qemu.
+FROM scratch AS domain-install
+ARG DOMAIN
+ARG TARGETARCH
+COPY --from=domain-build /opt/eurobot/${DOMAIN}/install /${TARGETARCH}
+
 FROM base AS runtime
 ARG DOMAIN
+ARG TARGETARCH
 USER root
 COPY --from=manifests /tmp/domains/${DOMAIN} /tmp/manifests
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -149,7 +165,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
  && rosdep install -y --from-paths /tmp/manifests --ignore-src --rosdistro ${ROS_DISTRO} \
       --dependency-types exec \
  && rm -rf /tmp/manifests
-COPY --from=domain-build /opt/eurobot/${DOMAIN} /opt/eurobot/${DOMAIN}
+COPY --from=domain-install /${TARGETARCH} /opt/eurobot/${DOMAIN}/install
 ENV EUROBOT_DOMAIN=${DOMAIN}
 USER dit
 # Convention: every domain ships <domain>_bringup/launch/bringup.launch.py

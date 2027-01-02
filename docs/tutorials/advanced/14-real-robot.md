@@ -37,7 +37,7 @@ DIT-Scripts 在每台機器人上建立以下帳號，全部都在 `docker` 群�
 |---|---|---|
 | `/home/share/data` | `main`、`navigation` | 網頁寫入的 `button.json`、`sima.json`，以及 `robot_config.yaml`、`rival_params.yaml`。`sim` 對應到 `.sim-robot/data` |
 | `/dev/lidar`、Phidgets IMU（USB） | `localization` | 由 DIT-Scripts 的 udev 規則命名並開放權限 |
-| `/dev/chassis`、`/dev/mission` | `uros-chassis`、`uros-mission`（profile `firmware`） | 底盤與機構兩塊板子的序列埠，鮑率 115200 |
+| `/dev/chassis`、`/dev/mission` | `uros-chassis`、`uros-mission`（profile `firmware`） | 底盤與機構兩塊板子的序列埠，鮑率分別為 2000000、115200 |
 
 ## 前置條件
 
@@ -73,19 +73,31 @@ sudo infra/robot/install.sh
 - 裝置名稱（`/dev/chassis`、`/dev/mission`、`/dev/lidar`、IMU 權限）由 DIT-Scripts 的 udev 規則提供，規則以**板子序號**辨識。換過板子或新的機器人要先確認 `ls -l /dev/chassis /dev/mission /dev/lidar` 都存在，少了就在 DIT-Scripts 的 `udev/80-dit.rules` 補上序號。
 - **務必安裝 chrony**：多台電腦的日誌時間戳記必須一致。
 
-### 3. 準備機器人的 image
+### 3. 準備機器人的 image { #images }
 
-CI 會把 runtime image 發佈到 GHCR（`main` → `:stable`、`develop` → `:develop`、release tag → `:vX.Y.Z`，amd64 與 arm64 都有），所以機器人可以直接 pull，不必建置：從你的電腦執行 `ditx up -r white --pull` 即可。
-
-若要執行還沒發佈的版本（例如自己的分支），才在機器人上自行建置。arm64 機器人也是在機器人上原生建置，不需要 qemu。在**機器人上**，於第 2 步的 shell repo 中執行：
+各 domain repo 的 CI 會把自己的 runtime image 發佈到 GHCR（`main` → `:stable`、`develop` → `:develop`、release tag → `:vX.Y.Z`）。這些 image 是 **private**，所以你的電腦要先登入一次：
 
 ```bash
-git switch main && git pull     # 比賽用 main（tag = stable）；測試機可用 develop
-bin/ditx sync
-bin/ditx image --target runtime --tag stable    # tag 與 robots.ini 中的 tag 相同
+gh auth refresh -s read:packages
 ```
 
-之後每次要讓機器人執行新版本，都在機器人上重複這三行。機器人的 `ditrobotics` 帳號需要能讀取這些 repo，例如設定一把 SSH 金鑰並加到 GitHub。
+```bash
+gh auth token | docker login ghcr.io -u <你的 GitHub 帳號> --password-stdin
+```
+
+之後從你的電腦更新機器人：
+
+```bash
+ditx up -r white --pull
+```
+
+image 由**你的電腦**下載，再經由 SSH 傳給機器人，只傳有變動的。機器人不需要登入 GHCR，也不需要連上網際網路。第一次要傳好幾 GB，建議使用網路線。不加 `--pull` 時，只會補上機器人缺少的 image。
+
+要執行還沒發佈的版本（例如自己的分支），在你的電腦建置即可，`ditx up` 會把它傳過去：
+
+```bash
+ditx image --target runtime --tag my-test       # robots.ini 中的 tag 也改成 my-test
+```
 
 ### 4. 從你的電腦檢查並啟動
 
@@ -124,13 +136,13 @@ ditx build --arch arm64 -d localization
 !!! info "運作原理"
     - sysroot 由 `docker/cross/make-sysroot.sh` 建立：直接下載 arm64 的 .deb 並解開，過程中不執行任何 arm64 程式，因此建 image 也不需要 qemu。
     - `docker/cross/aarch64.cmake` 是 CMake toolchain file，讓 colcon 使用 aarch64 編譯器，並從 sysroot 尋找標頭檔與函式庫。
-    - arm64 機器人的 runtime image 在機器人上原生建置（第 3 步），同樣不需要 qemu。
+    - arm64 的 runtime image 使用同一份交叉編譯的結果（`ditx image --prebuilt`），只有安裝 apt 套件時需要 qemu。
     - 只有 `ditx shell --arch arm64`（實際執行 arm64 程式）需要 qemu：Ubuntu/Debian 執行 `sudo apt install qemu-user-static`（重開機後仍有效）；其他系統可用 `docker run --privileged --rm tonistiigi/binfmt --install arm64`（重開機後需重跑）。它使用另一個 tag（例如 `eurobot-dev:develop-arm64`），不會覆蓋本機 amd64 的 `:develop`。
 
 ## 摘要
 
 - 機器人只需要 Docker 與 `infra/robot/install.sh`，不存放原始碼。
-- 設定流程：`ditx robot add` → 在機器人上執行 `install.sh` 並建置 image → `ditx doctor -r` → `ditx up -r`。
+- 設定流程：`ditx robot add` → 在機器人上執行 `install.sh` → `ditx doctor -r` → `ditx up -r`。
 - arm64：使用 `--arch arm64`，以交叉編譯建置，不需要 qemu。
 
 ## 下一步

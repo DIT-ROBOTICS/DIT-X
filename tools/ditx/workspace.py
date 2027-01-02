@@ -207,6 +207,18 @@ class Workspace:
     def synced_domains(self):
         return [d for d in self.domains() if os.path.isdir(self.domain_path(d))]
 
+    def missing_domains(self):
+        """Domains of ditx.repos without a checkout here."""
+        return [d for d in self.domains() if d not in self.synced_domains()]
+
+    def base_fingerprint(self):
+        """Fingerprint of the interfaces in base/ of this checkout (docker/fingerprint.sh)."""
+        script = os.path.join(self.root, 'docker', 'fingerprint.sh')
+        r = subprocess.run(
+            [script, os.path.join(self.root, 'base')], capture_output=True, text=True, check=True
+        )
+        return r.stdout.strip()
+
     def packages(self, domains=None):
         """ROS package names found under the given domains (by package.xml)."""
         out = []

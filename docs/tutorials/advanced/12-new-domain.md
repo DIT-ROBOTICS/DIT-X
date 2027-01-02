@@ -125,11 +125,13 @@ ditx test --integration
 
 1. `docker/docker-bake.hcl`：在 `DOMAINS` 加入 `arm`。
 2. `docker/compose.yaml`：複製 `vision:` 區段並改為 `arm`（`profiles: [arm]`、`EUROBOT_CONTAINER: arm`，image `eurobot-arm`）。
-3. `.github/workflows/ghcr-cleanup.yml`：在 `packages` 加入 `eurobot-arm`，CI 發佈的舊版本才會被定期清理。
+3. 在工作區根目錄執行 `ditx shell`，再執行 `tools/manifests.py "$DIT_ROOT" arm`，產生 `docker/manifests/arm/package.xml`（只有相依套件的名稱）。公開的 dev image 靠它安裝 `arm` 需要的套件，因為 DIT-X 的 CI 讀不到 private repo。之後 `arm` 新增相依套件時也要重跑。
 4. 執行 `ditx image`，建置出 `eurobot-arm:local`。
 5. `config/robots.ini`：在需要執行機械手臂的機器人的 `profiles` 加入 `arm`。
 
 以上都屬於 shell repo 的修改，請與 `contract.yaml` 的變更合併為一個 PR 送出（`feat(base)!: add the arm domain`）。
+
+`arm` 的 image 由 `Eurobot-Arm` 自己的 CI 發佈。第一次發佈後，請 admin 到該 package 的 **Package settings → Manage Actions access**，把其他 domain repo 加為 **Read**；也在其他 domain 的 package 把 `Eurobot-Arm` 加為 **Read**，整合測試才拉得到彼此的 image。
 
 ## 摘要
 

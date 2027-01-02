@@ -13,12 +13,15 @@ flowchart LR
   main -- tag --> release("<b>vX.Y.Z</b><br/><small>image :vX.Y.Z</small>")
 ```
 
-- **`develop`**：日常整合分支。測試用的機器人從這個分支建置 `:develop` image。
-- **`main`**：比賽用分支。從 `develop` 開啟 release PR 合併；比賽用的機器人從這個分支建置 `:stable` image。
+- **`develop`**：日常整合分支。合併後 CI 會發佈 `:develop` image，供測試用的機器人使用。
+- **`main`**：比賽用分支。從 `develop` 開啟 release PR 合併；合併後 CI 會發佈比賽用的 `:stable` image。
 - **tag `vX.Y.Z`**：正式發行版本。在 release commit 上固定 `ditx.repos` 中的版本；shell repo 的 tag 加上該檔案，即構成整台機器人的完整軟體。
   版本號遵循 [SemVer](https://semver.org)，由上一版之後的 Conventional Commits 決定：有 `!`（破壞相容）升主版號，有 `feat` 升次版號，只有 `fix` 升修補版號。第一版是 `v0.1.0`；`0.x` 代表介面仍可能變動，跑完一整個賽季且介面穩定後再發 `v1.0.0`。賽季寫在 release 標題，例如「v1.2.0 — Eurobot 2027 決賽版」。
 
-每個 domain 都是獨立的 domain repo，例如 `Eurobot-Main`、`Eurobot-Vision` 等，但 CI 邏輯全部集中在 shell repo：domain repo 的 `.github/workflows/ci.yml` 只有一行 `uses: DIT-ROBOTICS/DIT-X/.github/workflows/domain-ci.yml@develop`，因此所有 domain 都使用相同的檢查方式。
+每個 domain 都是獨立的 domain repo，例如 `Eurobot-Main`、`Eurobot-Vision` 等，但 CI 邏輯全部集中在 shell repo：domain repo 的 `.github/workflows/ci.yml` 只呼叫 `DIT-ROBOTICS/DIT-X/.github/workflows/domain-ci.yml@develop`，因此所有 domain 都使用相同的檢查方式。
+
+!!! warning "DIT-X 是公開的，domain repo 是私有的"
+    DIT-X 的 CI log、測試產物和快取，任何人都讀得到，所以它的 CI **不會也不能**下載 domain repo。各 domain 的編譯、測試和 image 發佈，都在自己的 private repo 裡執行。原因見 [ADR 0005](../../adr/0005-domain-images.md)。
 
 ## 前置條件
 
@@ -94,17 +97,17 @@ PR 會自動套用範本，請依序填寫：
 
 ### 5. 通過 CI 後再請求審查
 
-CI 依序執行：PR 標題檢查 → `lint` → `build-test`（Humble 必須通過；Jazzy 允許失敗）。**CI 通過之前不會進行審查。**審查者由 `CODEOWNERS` 自動指定。
+domain repo 的 CI 依序執行：PR 標題檢查 → lint → 編譯 → 單元測試 → 包成 runtime image → 和其他 domain 已發佈的 image 一起啟動，對照合約（`ditx ci stack`）。若其他 domain 的 image 還沒發佈，或介面版本不同，最後一步只會顯示警告。**CI 通過之前不會進行審查。**審查者由 `CODEOWNERS` 自動指定。
 
 ### 6. 合併之後
 
-合併到 `develop` 或 `main` 後，CI 會在檢查通過後把 image 發佈到 GHCR（`:develop`、`:stable`）。要讓機器人執行新版本，執行 `ditx up -r <robot> --pull` 即可（見 [14](../advanced/14-real-robot.md) 第 3 步）。
+合併到 `develop` 或 `main` 後，該 repo 的 CI 會在檢查通過後，把自己的 image（`eurobot-<domain>`，private）發佈到 GHCR（`:develop`、`:stable`）。要讓機器人執行新版本，執行 `ditx up -r <robot> --pull` 即可（見 [14](../advanced/14-real-robot.md) 第 3 步）。
 
 ## 摘要
 
 - 從 `develop` 建立分支，提交訊息與 PR 標題皆須遵循 Conventional Commits。
 - `ditx ci lint/build/test` 與雲端 CI 相同，推送前請先在本機執行。
-- CI 通過 → 審查 → squash merge → 在機器人上重新建置 image。
+- CI 通過 → 審查 → squash merge → 自動發佈 image → `ditx up --pull` 更新機器人。
 
 ## 下一步
 

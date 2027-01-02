@@ -96,14 +96,14 @@ services:
     network_mode: host
     restart: unless-stopped
     stop_grace_period: 3s
-    command: serial --dev ${UROS_CHASSIS_DEVICE:-/dev/chassis} -b ${UROS_BAUD:-115200}
+    command: serial --dev ${UROS_CHASSIS_DEVICE:-/dev/chassis} -b ${UROS_CHASSIS_BAUD:-2000000}
     device_cgroup_rules: ["c 188:* rmw", "c 166:* rmw"]     # ttyUSB*, ttyACM*
     volumes: ["/dev:/dev"]
     environment: {ROS_DOMAIN_ID: "${ROS_DOMAIN_ID:-0}"}
 
   uros-mission:
     <<: *uros
-    command: serial --dev ${UROS_MISSION_DEVICE:-/dev/mission} -b ${UROS_BAUD:-115200}
+    command: serial --dev ${UROS_MISSION_DEVICE:-/dev/mission} -b ${UROS_MISSION_BAUD:-115200}
 
   # The one board of a SIMA, on the UART of its Raspberry Pi
   uros-sima:

@@ -146,4 +146,5 @@ nav:
       - ADR 0001: adr/0001-shell-and-domains.md
       - ADR 0002: adr/0002-systems.md
       - ADR 0003: adr/0003-git-hosting.md
+      - ADR 0005: adr/0005-domain-images.md
       - ADR template: adr/template.md

@@ -12,8 +12,13 @@ variable "EXTRA_TAGS" { default = "" }
 # compile limits per domain, set by `ditx image`
 variable "WORKERS"    { default = "1" }
 variable "JOBS"       { default = "2" }
-# commit the images are built from (OCI revision label), set by `ditx image`
+# repo and commit the images are built from (OCI labels), set by `ditx image`. A runtime image
+# names its domain repo: GHCR links a package to the repo of this label, and a private domain
+# image must not get linked to this public one.
+variable "SOURCE"     { default = "https://github.com/DIT-ROBOTICS/DIT-X" }
 variable "REVISION"   { default = "" }
+# directory with <arch>/ install trees to use instead of compiling (`ditx image --prebuilt`)
+variable "PREBUILT"   { default = "" }
 
 function "tags" {
   params = [name]
@@ -29,7 +34,7 @@ function "labels" {
   result = {
     "org.opencontainers.image.title"       = title
     "org.opencontainers.image.description" = description
-    "org.opencontainers.image.source"      = "https://github.com/DIT-ROBOTICS/DIT-X"
+    "org.opencontainers.image.source"      = SOURCE
     "org.opencontainers.image.url"         = "https://dit-robotics.github.io/DIT-X/"
     "org.opencontainers.image.licenses"    = "MIT"
     "org.opencontainers.image.version"     = TAG
@@ -77,6 +82,7 @@ target "runtime" {
   inherits = ["_common"]
   target   = "runtime"
   args     = { ROS_DISTRO = ROS_DISTRO, DOMAIN = d, WORKERS = WORKERS, JOBS = JOBS }
+  contexts = PREBUILT == "" ? {} : { domain-install = PREBUILT }
   tags     = tags("eurobot-${d}")
   labels   = labels("eurobot-${d}", "Runtime image of the ${d} domain: what a robot runs (ditx up / deploy)")
 }

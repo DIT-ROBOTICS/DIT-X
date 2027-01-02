@@ -300,7 +300,7 @@ COMMANDS = [
         'up',
         'robot',
         'start (or update) the runtime stack of a robot',
-        [ROBOT, Opt(('--pull',), 'pull', 'flag', 'pull the newest images first')],
+        [ROBOT, Opt(('--pull',), 'pull', 'flag', 'update the images first')],
     ),
     Cmd(
         'down',
@@ -485,6 +485,13 @@ COMMANDS = [
                 default='linux/amd64',
             ),
             Opt(('--push',), 'push', 'flag', 'push to the registry instead of loading locally'),
+            D('runtime images of these domains only (default: all synced)'),
+            Opt(
+                ('--prebuilt',),
+                'prebuilt',
+                'flag',
+                'runtime images from what `ditx build` compiled, instead of compiling again',
+            ),
         ],
     ),
     Cmd(
@@ -534,12 +541,13 @@ COMMANDS = [
                 'stage',
                 'choice',
                 'stage',
-                values=('lint', 'build', 'test', 'cross', 'image'),
+                values=('lint', 'build', 'test', 'cross', 'stack', 'image'),
                 choice_help={
                     'lint': 'formatting, ruff, shellcheck, contract, boundaries',
                     'build': 'build every domain',
-                    'test': 'base + domain unit tests and the integration test',
+                    'test': 'unit tests; with every domain synced also base and integration',
                     'cross': 'build every domain for arm64 (cross compiled)',
+                    'stack': 'run the whole system from runtime images, check the contract',
                     'image': 'build images (push on develop / main / tags)',
                 },
             ),

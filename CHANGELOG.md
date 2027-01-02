@@ -26,16 +26,28 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions: [Sem
 - GitLab as a prepared alternative: pipelines with the same checks, `infra/gitlab` (server, backup,
   migration) and a runbook (ADR 0003). Not yet run on a real GitLab server.
 
+### Security
+- The CI of this public repo no longer reads the private domain repos: its logs quoted their source,
+  and its caches and images contained it (ADR 0005). `DIT_SYNC_TOKEN` is not used any more.
+
 ### Changed
+- Each domain repo builds, tests and publishes its own private image `eurobot-<domain>`
+  (`domain-ci.yml`); DIT-X publishes `eurobot-base`, `-dev` and `-cross`. Domain CI compiles only its
+  own domain, keeps ccache between runs, and tests the whole system from images (`ditx ci stack`).
+- `ditx up` pulls images on your machine and sends the missing ones (`--pull`: also the changed ones)
+  to the robot over SSH. Robots need no registry login and no internet.
+- `ditx image --prebuilt` and `-d`: runtime images of some domains, from what `ditx build` compiled.
+- `ditx ci build` builds `Release`, like the images. `ditx lint` reminds you when
+  `docker/manifests` (what the public dev image installs) no longer matches a domain.
 - Profile `firmware` runs one micro-ROS agent per board: chassis (`/dev/chassis`) and mission
-  (`/dev/mission`), 115200 baud. A SIMA uses `firmware-sima` (`/dev/ttyAMA0`, 1000000 baud).
+  (`/dev/mission`), 2000000 and 115200 baud like the 2026 `DIT-MicroRos`. A SIMA uses
+  `firmware-sima` (`/dev/ttyAMA0`, 1000000 baud).
 - Contract: `LOCALIZATION_POSE` (`/robot/localization/pose`) is `nav_msgs/msg/Odometry` (the 2026
   `final_pose`) on the `stream` QoS (reliable, depth 10), so Nav2's reliable subscribers match it.
 - Contract: registers the topics of the 2026 main code (startup sequence, mission board firmware,
   docking and vision feedback). `/robot/dock_side` and `/robot/vision/onTakeSuccess` become
   `/robot/main/dock_side` and `/robot/vision/on_take_success` (main_bringup remaps them).
-- `ditx.repos` points at the 2027 baselines `DIT-ROBOTICS/Eurobot-Template-<Domain>` (private:
-  CI needs the `DIT_SYNC_TOKEN` secret); main stays on `feat/adopt-2026-main` until it is merged.
+- `ditx.repos` points at the 2027 baselines `DIT-ROBOTICS/Eurobot-Template-<Domain>` (private).
 - Local robots other than `sim` keep their state in `.sim-robot/robots/<name>`, so `sim` and
   `sima-sim` can run at the same time.
 - The dev and cross images resolve dependencies one domain at a time.

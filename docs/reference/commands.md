@@ -305,7 +305,7 @@ start (or update) the runtime stack of a robot
 options:
   -r ROBOT, --robot ROBOT
                         target robot from config/robots.ini
-  --pull                pull the newest images first
+  --pull                update the images first
 
 Examples:
   ditx up -r sim
@@ -531,6 +531,11 @@ options:
   --platforms PLATFORMS
                         e.g. linux/amd64,linux/arm64
   --push                push to the registry instead of loading locally
+  -d DOMAIN..., --domain DOMAIN...
+                        runtime images of these domains only (default: all
+                        synced)
+  --prebuilt            runtime images from what `ditx build` compiled,
+                        instead of compiling again
 
 Choices:
   --target default  everything: base, dev, cross and one runtime image per domain
@@ -621,7 +626,7 @@ usage: ditx ci STAGE [flags]
 run one CI stage exactly like the pipeline does
 
 positional arguments:
-  {lint,build,test,cross,image}
+  {lint,build,test,cross,stack,image}
                         stage
 
 options:
@@ -631,8 +636,9 @@ options:
 Choices:
   stage lint   formatting, ruff, shellcheck, contract, boundaries
   stage build  build every domain
-  stage test   base + domain unit tests and the integration test
+  stage test   unit tests; with every domain synced also base and integration
   stage cross  build every domain for arm64 (cross compiled)
+  stage stack  run the whole system from runtime images, check the contract
   stage image  build images (push on develop / main / tags)
 
 Examples:
