@@ -98,7 +98,7 @@ class HelpTest(CliTestCase):
         self.assertEqual(rc, 0)
         self.assertIn('usage: ditx build', out)
         self.assertIn('Examples:', out)
-        self.assertIn('-d DOMAIN...', out)
+        self.assertIn('--domain DOMAIN...', out)  # Python 3.13+ no longer repeats it after -d
         self.assertEqual(self.run_cli('build', '--help')[1], out)
 
     def test_version(self):

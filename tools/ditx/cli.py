@@ -1771,7 +1771,8 @@ def cmd_up(ws, args):
         t.write_stack_files()
         if args.dry_run:
             what = 'newer or missing' if args.pull else 'missing'
-            ui.command(f'# pull {what} images on this machine, send them to the robot', force=True)
+            send = '' if robot.is_local else ', send them to the robot'
+            ui.command(f'# pull {what} images on this machine{send}', force=True)
         else:
             fetch_images(t, task, args.pull)
         task.status('starting containers')
