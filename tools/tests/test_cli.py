@@ -20,10 +20,14 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 # tests must not depend on the caller's settings (DIT_REPOS_FILE, ROS_DISTRO, ...)
 for _k in [k for k in os.environ if k.startswith(('DIT_', 'DITX_')) or k in ('ROS_DISTRO', 'CI')]:
     del os.environ[_k]
+# nor on the terminal they run in: ui decides about colors once, when it is imported
+os.environ['NO_COLOR'] = '1'
 
 from ditx import cli, ui  # noqa: E402
 from ditx.complete import complete  # noqa: E402
 from ditx.workspace import Workspace  # noqa: E402
+
+ui.LIVE = False  # no spinner (cursor codes) either, when the tests run in a terminal
 
 
 def make_ws(domains=('main', 'localization')):
